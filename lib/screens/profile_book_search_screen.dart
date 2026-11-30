@@ -24,6 +24,8 @@ class ProfileBookSearchScreen extends StatefulWidget {
 class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
+  String _lastInput = '';
+  bool _wasComposing = false;
   List<Book> _results = [];
   bool _isSearching = false;
   bool _hasSearched = false;
@@ -53,10 +55,24 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   void _scheduleSearch() {
+    final value = _searchController.value;
+    final query = value.text.trim();
+    final composing = value.composing.isValid && !value.composing.isCollapsed;
+    if (query == _lastInput && composing == _wasComposing) return;
+    _lastInput = query;
+    _wasComposing = composing;
     _debounce?.cancel();
     // Invalidate any outstanding page before the next debounce fires.
     _searchGeneration++;
-    final query = _searchController.text.trim();
+    if (composing) {
+      setState(() {
+        _isSearching = false;
+        _isLoadingMore = false;
+        _hasMore = false;
+        _searchUnavailable = false;
+      });
+      return;
+    }
     if (query.isEmpty) {
       setState(() {
         _results = [];
@@ -71,7 +87,14 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       });
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 450), () {
+    setState(() {
+      _isSearching = true;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _searchUnavailable = false;
+    });
+    _debounce = Timer(const Duration(milliseconds: 400), () {
+      _debounce = null;
       _search(query);
     });
   }
@@ -221,7 +244,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                 autofocus: true,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (value) {
-                  _debounce?.cancel();
+                  if (_wasComposing || _debounce?.isActive != true) return;
+                  _debounce!.cancel();
+                  _debounce = null;
                   final query = value.trim();
                   if (query.isNotEmpty) _search(query);
                 },

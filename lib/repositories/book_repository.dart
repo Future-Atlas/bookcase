@@ -749,14 +749,17 @@ class BookRepository {
           windows++;
           final fields = searchFieldPriority(clean)
               .map((field) => field.apiName).toList();
+          // Match the openBD batch size: one upstream window can supply
+          // multiple ten-card UI pages without a separate Rakuten request.
+          final fetchCount = max(count, OpenBdApi.batchSize).clamp(1, 30).toInt();
           final batch = rakutenKeywordPageFetcher != null
               ? await rakutenKeywordPageFetcher!(
-                  clean, cursor.upstreamPage, count, fields,
+                  clean, cursor.upstreamPage, fetchCount, fields,
                 )
               : await RakutenApi.searchByKeywordPage(
                   keyword: clean,
                   page: cursor.upstreamPage,
-                  count: count,
+                  count: fetchCount,
                   searchFields: fields,
                 );
           if (!identical(cursor, _rakutenKeywordCursor)) {
