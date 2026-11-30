@@ -34,6 +34,7 @@ class BookListController extends ChangeNotifier {
   List<Book> searchResults = [];
   List<UserProfile> userSearchResults = [];
   bool userSearchMode = false;
+  BookSearchTarget bookSearchTarget = BookSearchTarget.all;
   final Set<String> _searchResultIds = <String>{};
 
   List<Book> get visibleSearchResults => searchResults;
@@ -229,6 +230,30 @@ class BookListController extends ChangeNotifier {
   static bool isComposingSearchInput(TextEditingValue value) =>
       value.composing.isValid && !value.composing.isCollapsed;
 
+  void setBookSearchTarget(BookSearchTarget target) {
+    if (bookSearchTarget == target) return;
+    bookSearchTarget = target;
+    if (userSearchMode) {
+      notifyListeners();
+      return;
+    }
+    // A target change starts a fresh search even for the same text.
+    _searchGeneration++;
+    _searchDebounce?.cancel();
+    _bookSearchSession = null;
+    searchResults = [];
+    _searchResultIds.clear();
+    searchPage = 1;
+    searchTemporarilyUnavailable = false;
+    hasMoreSearch = false;
+    isSearching = false;
+    if (searchQuery.isEmpty || isComposingSearchInput(searchController.value)) {
+      notifyListeners();
+      return;
+    }
+    _runSearch();
+  }
+
   void setUserSearchMode(bool enabled) {
     if (userSearchMode == enabled) return;
     _searchGeneration++;
@@ -290,7 +315,9 @@ class BookListController extends ChangeNotifier {
     }
 
     if (reset) {
-      _bookSearchSession = _repository.createProgressiveSearch(query);
+      _bookSearchSession = _repository.createProgressiveSearch(
+        query, target: bookSearchTarget,
+      );
       hasMoreSearch = true;
       searchTemporarilyUnavailable = false;
       searchPage = 1;

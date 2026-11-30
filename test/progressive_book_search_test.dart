@@ -5,15 +5,82 @@ import 'package:sharemarium/api/ndl_api.dart';
 import 'package:sharemarium/api/rakuten_api.dart';
 import 'package:sharemarium/repositories/book_repository.dart';
 
-Book candidate(int index, {String? title, bool adult = false}) => Book(
+Book candidate(int index, {
+  String? title, String author = '著者', String publisher = '出版社',
+  bool adult = false,
+}) => Book(
   id: 'book-$index', isbn: '', title: title ?? '村上春樹の本 $index',
-  author: '著者', publisher: '出版社', pubDate: '', coverUrl: '',
+  author: author, publisher: publisher, pubDate: '', coverUrl: '',
   adultContentFlag: adult,
 );
 
 const empty = NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
 
 void main() {
+  test('explicit target only matches the selected metadata field', () {
+    final titleOnly = candidate(1, title: '村上春樹を読む');
+    final authorOnly = candidate(2, title: 'ノルウェイの森', author: '村上春樹');
+    expect(BookRepository.matchesSearchQuery(titleOnly, '村上',
+        target: BookSearchTarget.author), isFalse);
+    expect(BookRepository.matchesSearchQuery(authorOnly, '村上',
+        target: BookSearchTarget.author), isTrue);
+    expect(BookRepository.matchesSearchQuery(authorOnly, '村上',
+        target: BookSearchTarget.title), isFalse);
+    expect(BookRepository.matchesSearchQuery(titleOnly, '村上',
+        target: BookSearchTarget.title), isTrue);
+  });
+
+  test('author mode queries only author in both providers and keeps arrival order', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        calls.add('$endpoint:$field');
+        expect(field, 'author');
+        return RakutenKeywordSearchBatch(
+          books: endpoint == 'book' ? [
+            candidate(1, title: '村上を読む'),
+            candidate(2, title: '本A', author: '村上春樹'),
+            candidate(3, title: '本B', author: '村上'),
+          ] : [],
+          hasMore: false,
+        );
+      },
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.author);
+        return empty;
+      },
+    );
+    final result = await repo.createProgressiveSearch('村上',
+        target: BookSearchTarget.author).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(calls, ['book:author', 'foreign:author']);
+    expect(result.books.map((book) => book.id), ['book-2', 'book-3']);
+  });
+
+  test('kanji title mode does not infer author priority', () async {
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        expect(endpoint, 'book');
+        expect(field, 'title');
+        return RakutenKeywordSearchBatch(
+          books: List.generate(10, (i) => candidate(i, title: '三体 $i')),
+          hasMore: false,
+        );
+      },
+    );
+    final result = await repo.createProgressiveSearch('三体',
+        target: BookSearchTarget.title).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(result.books.length, 10);
+  });
+
+
   test('normalized partial matching excludes unrelated works', () {
     expect(BookRepository.matchesSearchQuery(candidate(1), '村上'), isTrue);
     expect(BookRepository.matchesSearchQuery(candidate(2, title: 'ONE-PIECE'), 'ONE PIECE'), isTrue);

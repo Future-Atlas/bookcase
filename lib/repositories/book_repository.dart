@@ -11,6 +11,19 @@ import '../services/supabase_service.dart';
 
 enum BookSearchField { title, author, publisher }
 
+/// The user's explicit search target, independent of script or word length.
+enum BookSearchTarget {
+  all('すべて', '本を検索（作品名、著者、出版社）', null),
+  title('書籍名', '書籍名で検索', BookSearchField.title),
+  author('著者名', '著者名で検索', BookSearchField.author),
+  publisher('出版社名', '出版社名で検索', BookSearchField.publisher);
+
+  const BookSearchTarget(this.label, this.hint, this.field);
+  final String label;
+  final String hint;
+  final BookSearchField? field;
+}
+
 /// Injectable only so paging/ranking behavior can be tested without network.
 typedef NdlFieldFetcher = Future<NdlSearchBatch> Function(
   BookSearchField field, String term, String provider, int start, int count,
@@ -309,21 +322,26 @@ class BookRepository {
 
   /// Like a normalized substring search, not SQL against a local catalog.
   /// A provider's unrelated or shortened-query hits are not display matches.
-  static bool matchesSearchQuery(Book book, String query) {
+  static bool matchesSearchQuery(
+    Book book, String query, {BookSearchTarget target = BookSearchTarget.all}
+  ) {
     final normalized = _normalizeForSearch(query);
     if (normalized.isEmpty) return false;
     final tokens = query.split(RegExp(r'[\s\u3000・･]+'))
         .map(_normalizeForSearch).where((token) => token.isNotEmpty).toList();
-    final values = [book.title, book.author, book.publisher]
-        .map(_normalizeForSearch);
+    final field = target.field;
+    final values = (field == null
+        ? [book.title, book.author, book.publisher]
+        : [_fieldValue(book, field)]).map(_normalizeForSearch);
     return values.any((value) => value.contains(normalized) ||
         (tokens.length > 1 && tokens.every(value.contains))) ||
-        (RegExp(r'^[0-9Xx\s-]+$').hasMatch(query) &&
+        (field == null && RegExp(r'^[0-9Xx\s-]+$').hasMatch(query) &&
             _normalizeForSearch(book.isbn).contains(normalized));
   }
 
-  BookSearchSession createProgressiveSearch(String query) =>
-      BookSearchSession._(this, _foldFullWidthAscii(query.trim()));
+  BookSearchSession createProgressiveSearch(
+    String query, {BookSearchTarget target = BookSearchTarget.all}
+  ) => BookSearchSession._(this, _foldFullWidthAscii(query.trim()), target);
 
   List<Book> _filterForViewer(List<Book> books) =>
       ContentSafetyService.filterBooks(
@@ -939,35 +957,39 @@ class BookRepository {
 /// A search owns its own provider cursors and spare candidates. Changing
 /// input discards the session rather than allowing old requests to mutate it.
 class BookSearchSession {
-  BookSearchSession._(this._repository, this.query) {
+  BookSearchSession._(this._repository, this.query, this.target) {
     if (query.isEmpty ||
         BookRepository._normalizeForSearch(query).isEmpty ||
         (!_repository.allowAdultContent &&
             ContentSafetyService.isAdultSearchQuery(query))) return;
 
-    final fields = BookRepository.searchFieldPriority(query);
+    final selected = target.field;
+    // No inferred author/title/publisher priorities or quotas. All-mode
+    // uses the broad endpoint and a fixed enumeration of field fallbacks.
+    final fields = selected == null ? BookSearchField.values : [selected];
     final variants = RakutenApi.buildSearchKeywordVariants(query);
     final foreignFirst = RegExp(r'[a-zA-Z]').hasMatch(query) &&
         !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(query);
     final endpoints = foreignFirst ? ['foreign', 'book'] : ['book', 'foreign'];
     if (_repository._stagingRakuten) {
-      for (final term in RakutenApi.buildBroadSearchKeywordVariants(query)) {
-        _sources.add(_ProgressiveSource('total', term));
+      if (selected == null) {
+        for (final term in RakutenApi.buildBroadSearchKeywordVariants(query)) {
+          _sources.add(_ProgressiveSource('total', term));
+        }
       }
-      for (final field in fields) {
-        _sources.add(_ProgressiveSource(endpoints.first, query, field: field));
+      for (final endpoint in endpoints) {
+        for (final field in fields) {
+          _sources.add(_ProgressiveSource(endpoint, query, field: field));
+        }
       }
     }
-    // Try the independent catalog before exhausting hundreds of irrelevant
-    // Rakuten pages. Only approved NDL-owned sources are searched.
+    // Try NDL without switching the selected field, even when the
+    // preferred catalogue returns no matches.
     for (final field in fields) {
       _sources.add(_ProgressiveSource('ndl', query, field: field,
           provider: NdlApi.national));
     }
     if (_repository._stagingRakuten) {
-      for (final field in fields) {
-        _sources.add(_ProgressiveSource(endpoints.last, query, field: field));
-      }
       for (final term in variants.skip(1)) {
         for (final endpoint in endpoints) {
           for (final field in fields) {
@@ -989,6 +1011,7 @@ class BookSearchSession {
 
   final BookRepository _repository;
   final String query;
+  final BookSearchTarget target;
   final Queue<_ProgressiveSource> _sources = Queue<_ProgressiveSource>();
   final Queue<Book> _pending = Queue<Book>();
   final Set<String> _seen = <String>{};
@@ -1102,12 +1125,12 @@ class BookSearchSession {
           continue;
         }
         if (isCancelled()) break;
-        // Preserve provider arrival order across requests, while ordering
-        // candidates within each received window by match quality.
+        // Display matching books in their original provider order.
+        // Do not infer field priority, allocate slots, or rerank the results.
         final matches = books.where((book) =>
-            BookRepository.matchesSearchQuery(book, query) &&
+            BookRepository.matchesSearchQuery(book, query, target: target) &&
             _seen.add(_key(book)));
-        _pending.addAll(BookRepository.rankSearchResults(matches, query));
+        _pending.addAll(matches);
       }
       final unavailable = _remaining > 0 && _sources.isNotEmpty &&
           _pending.isEmpty && failedProviders.isNotEmpty;
