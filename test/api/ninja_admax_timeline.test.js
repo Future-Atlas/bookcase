@@ -269,7 +269,6 @@ test("two home book-genre separators and repeated timeline slots have unique ind
     "title: '和書'",
     "title: '洋書'",
     "sectionHeading: true",
-    "_buildTimeline()",
   ];
   let previous = -1;
   const indexes = anchors.map((anchor) => {

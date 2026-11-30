@@ -395,7 +395,8 @@ class BookListController extends ChangeNotifier {
     isLoadingWestern = true;
     isLoadingPopular = true;
     isLoadingFeatured = true;
-    isLoadingTimeline = true;
+    // The book discovery page no longer fetches the review timeline.
+    isLoadingTimeline = false;
     notifyListeners();
 
     // Keep previously fetched Home cards visible during subsequent refreshes.
@@ -555,7 +556,6 @@ class BookListController extends ChangeNotifier {
       loadRecommended(),
       loadLanguages(),
       loadPopular(),
-      _loadTimeline(),
     ]);
     isLoading = false;
     notifyListeners();

@@ -1051,7 +1051,6 @@ class _BookListScreenState extends State<BookListScreen> {
                                             ),
                                       ),
                                     ),
-                                    _buildTimeline(),
                                   ],
                                 ],
                                 _buildFooter(),

@@ -15,7 +15,9 @@ test("timeline, home and profile are provided by the persistent footer", () => {
   assert.match(main, /bottomNavigationBar: _currentScreenIndex == 0 \|\|\s*_currentScreenIndex == 1/);
   assert.match(main, /_currentScreenIndex == 5 && _viewedProfileId != null/);
   assert.match(main, /accentColor: headerColor/);
-  assert.match(main, /onTimeline: \(\) => Navigator\.of\(context\)\.pushNamed\('\/posts'\)/);
+  assert.match(main, /onTimeline: \(\) => Navigator\.of\(context\)\.pushNamed\(\s*'\/posts',/);
+  assert.match(main, /arguments: _currentScreenIndex == 0 \? 'from-home' : null/);
+  assert.match(timeline, /if \(returnToHome && navigator\.canPop\(\)\) \{\s*navigator\.pop\(\);/);
   assert.match(timeline, /bottomNavigationBar: PrimaryBottomNavigation\(/);
   assert.match(footer, /ValueKey\('timeline-double-arrow-down'\)/);
   assert.match(footer, /_TimelineDoubleArrowDownPainter/);
@@ -38,7 +40,8 @@ test("home CTA uses タイムラインを見る and routes to the existing publi
 
   assert.match(home, /PublicPostsLink\(\s*foregroundColor:/);
   assert.match(link, /label: const Text\('タイムラインを見る'\)/);
-  assert.match(routes, /if \(segments\.length == 1\) \{\s*screen = const PublicPostsScreen\(\);/);
+  assert.match(routes, /if \(segments\.length == 1\) \{\s*screen = PublicPostsScreen\(/);
+  assert.match(routes, /returnToHome: settings\.arguments == 'from-home'/);
   assert.match(main, /onGenerateRoute: publicPostRoute,/);
   assert.match(routes, /title: const Text\('タイムライン'\)/);
   assert.match(home, /sectionHeading: true/);
@@ -46,7 +49,11 @@ test("home CTA uses タイムラインを見る and routes to the existing publi
     home,
     /if \(widget\.timelineOnly\)[\s\S]*?_buildTimeline\(\s*height: constraints\.maxHeight,\s*embedded: false,/,
   );
-  assert.match(home, /_buildTimeline\(\),/);
+  assert.doesNotMatch(home, /_buildTimeline\(\),/);
+  const controller = read("lib/controllers/book_list_controller.dart");
+  assert.equal((controller.match(/await _loadTimeline\(\)/g) || []).length, 1);
+  assert.doesNotMatch(controller, /_loadTimeline\(\),/);
+  assert.match(controller, /if \(_timelineOnly\) \{[\s\S]*?await _loadTimeline\(\);\s*return;/);
   assert.match(home, /if \(!embedded\) \{\s*return SizedBox\(/);
   // No extra login or authentication requirement is introduced by the shortcut.
   assert.doesNotMatch(link, /isAuthenticated|login|token|authGate/);

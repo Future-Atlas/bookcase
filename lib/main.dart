@@ -645,7 +645,10 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         await _goToProfile();
         break;
       case _HeaderMenuAction.timeline:
-        await Navigator.of(context).pushNamed('/posts');
+        await Navigator.of(context).pushNamed(
+          '/posts',
+          arguments: _currentScreenIndex == 0 ? 'from-home' : null,
+        );
         break;
       case _HeaderMenuAction.usageGuide:
         _setCurrentScreenIndex(13);
@@ -760,7 +763,10 @@ class _MainNavigationShellState extends State<MainNavigationShell>
                   selectedIndex: _currentScreenIndex == 0
                       ? 1
                       : _currentScreenIndex == 1 ? 2 : -1,
-                  onTimeline: () => Navigator.of(context).pushNamed('/posts'),
+                  onTimeline: () => Navigator.of(context).pushNamed(
+                    '/posts',
+                    arguments: _currentScreenIndex == 0 ? 'from-home' : null,
+                  ),
                   onHome: _goToBookList,
                   onMyPage: () => unawaited(_goToProfile()),
                 )
