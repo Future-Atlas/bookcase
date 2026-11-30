@@ -11,6 +11,19 @@ import '../services/supabase_service.dart';
 
 enum BookSearchField { title, author, publisher }
 
+/// The user's explicit search target, independent of script or word length.
+enum BookSearchTarget {
+  all('すべて', '本を検索（作品名、著者、出版社）', null),
+  title('書籍名', '書籍名で検索', BookSearchField.title),
+  author('著者名', '著者名で検索', BookSearchField.author),
+  publisher('出版社名', '出版社名で検索', BookSearchField.publisher);
+
+  const BookSearchTarget(this.label, this.hint, this.field);
+  final String label;
+  final String hint;
+  final BookSearchField? field;
+}
+
 /// Injectable only so paging/ranking behavior can be tested without network.
 typedef NdlFieldFetcher = Future<NdlSearchBatch> Function(
   BookSearchField field, String term, String provider, int start, int count,
@@ -37,6 +50,9 @@ typedef RakutenKeywordPageFetcher = Future<RakutenKeywordSearchBatch> Function(
   String keyword, int upstreamPage, int count, List<String> searchFields,
 );
 typedef RakutenBookEnricher = Future<List<Book>> Function(List<Book> books);
+typedef ProgressiveRakutenFetcher = Future<RakutenKeywordSearchBatch> Function(
+  String endpoint, String keyword, String? field, int page, int count,
+);
 
 class BookSearchBatch {
   const BookSearchBatch({required this.books, required this.hasMore, this.temporarilyUnavailable = false});
@@ -68,6 +84,7 @@ class BookRepository {
     this.stagingRakutenKeywordFetcher,
     this.rakutenKeywordPageFetcher,
     this.rakutenBookEnricher,
+    this.progressiveRakutenFetcher,
     bool? stagingRakuten,
   }) : _stagingRakuten = stagingRakuten ??
          const bool.fromEnvironment(
@@ -85,6 +102,7 @@ class BookRepository {
   final StagingRakutenKeywordFetcher? stagingRakutenKeywordFetcher;
   final RakutenKeywordPageFetcher? rakutenKeywordPageFetcher;
   final RakutenBookEnricher? rakutenBookEnricher;
+  final ProgressiveRakutenFetcher? progressiveRakutenFetcher;
   final bool _stagingRakuten;
   final Map<String, _RakutenStagingCursor> _rakutenStagingCursors = {};
   _RakutenKeywordCursor? _rakutenKeywordCursor;
@@ -268,7 +286,7 @@ class BookRepository {
       });
     final output = <Book>[...exact.map((item) => item.book)];
 
-    for (final quality in const [3, 2, 1, 0]) {
+    for (final quality in const [4, 3, 2, 1, 0]) {
       final buckets = List.generate(4, (index) {
         final values = ranked
             .where((item) =>
@@ -301,6 +319,29 @@ class BookRepository {
     }
     return output;
   }
+
+  /// Like a normalized substring search, not SQL against a local catalog.
+  /// A provider's unrelated or shortened-query hits are not display matches.
+  static bool matchesSearchQuery(
+    Book book, String query, {BookSearchTarget target = BookSearchTarget.all}
+  ) {
+    final normalized = _normalizeForSearch(query);
+    if (normalized.isEmpty) return false;
+    final tokens = query.split(RegExp(r'[\s\u3000・･]+'))
+        .map(_normalizeForSearch).where((token) => token.isNotEmpty).toList();
+    final field = target.field;
+    final values = (field == null
+        ? [book.title, book.author, book.publisher]
+        : [_fieldValue(book, field)]).map(_normalizeForSearch);
+    return values.any((value) => value.contains(normalized) ||
+        (tokens.length > 1 && tokens.every(value.contains))) ||
+        (field == null && RegExp(r'^[0-9Xx\s-]+$').hasMatch(query) &&
+            _normalizeForSearch(book.isbn).contains(normalized));
+  }
+
+  BookSearchSession createProgressiveSearch(
+    String query, {BookSearchTarget target = BookSearchTarget.all}
+  ) => BookSearchSession._(this, _foldFullWidthAscii(query.trim()), target);
 
   List<Book> _filterForViewer(List<Book> books) =>
       ContentSafetyService.filterBooks(
@@ -911,6 +952,207 @@ class BookRepository {
     return variants.where((x) => x.isNotEmpty).toList(growable: false);
   }
 
+}
+
+/// A search owns its own provider cursors and spare candidates. Changing
+/// input discards the session rather than allowing old requests to mutate it.
+class BookSearchSession {
+  BookSearchSession._(this._repository, this.query, this.target) {
+    if (query.isEmpty ||
+        BookRepository._normalizeForSearch(query).isEmpty ||
+        (!_repository.allowAdultContent &&
+            ContentSafetyService.isAdultSearchQuery(query))) return;
+
+    final selected = target.field;
+    // No inferred author/title/publisher priorities or quotas. All-mode
+    // uses the broad endpoint and a fixed enumeration of field fallbacks.
+    final fields = selected == null ? BookSearchField.values : [selected];
+    final variants = RakutenApi.buildSearchKeywordVariants(query);
+    final foreignFirst = RegExp(r'[a-zA-Z]').hasMatch(query) &&
+        !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(query);
+    final endpoints = foreignFirst ? ['foreign', 'book'] : ['book', 'foreign'];
+    if (_repository._stagingRakuten) {
+      if (selected == null) {
+        for (final term in RakutenApi.buildBroadSearchKeywordVariants(query)) {
+          _sources.add(_ProgressiveSource('total', term));
+        }
+      }
+      for (final endpoint in endpoints) {
+        for (final field in fields) {
+          _sources.add(_ProgressiveSource(endpoint, query, field: field));
+        }
+      }
+    }
+    // Try NDL without switching the selected field, even when the
+    // preferred catalogue returns no matches.
+    for (final field in fields) {
+      _sources.add(_ProgressiveSource('ndl', query, field: field,
+          provider: NdlApi.national));
+    }
+    if (_repository._stagingRakuten) {
+      for (final term in variants.skip(1)) {
+        for (final endpoint in endpoints) {
+          for (final field in fields) {
+            _sources.add(_ProgressiveSource(endpoint, term, field: field));
+          }
+        }
+      }
+    }
+    for (final provider in [NdlApi.national, NdlApi.inProcess]) {
+      for (final term in variants) {
+        if (provider == NdlApi.national && term == query) continue;
+        for (final field in fields) {
+          _sources.add(_ProgressiveSource('ndl', term, field: field,
+              provider: provider));
+        }
+      }
+    }
+  }
+
+  final BookRepository _repository;
+  final String query;
+  final BookSearchTarget target;
+  final Queue<_ProgressiveSource> _sources = Queue<_ProgressiveSource>();
+  final Queue<Book> _pending = Queue<Book>();
+  final Set<String> _seen = <String>{};
+  int _remaining = 0;
+  bool _loading = false;
+
+  bool get hasMore => _pending.isNotEmpty || _sources.isNotEmpty;
+
+  static String _key(Book book) {
+    final isbn = book.isbn.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+    // ISBN-10 and ISBN-13 editions may be returned by different providers.
+    if (RegExp(r'^\d{9}[\dX]$').hasMatch(isbn)) {
+      final body = '978${isbn.substring(0, 9)}';
+      var sum = 0;
+      for (var i = 0; i < body.length; i++) {
+        sum += int.parse(body[i]) * (i.isEven ? 1 : 3);
+      }
+      return '$body${(10 - sum % 10) % 10}';
+    }
+    return isbn.isEmpty ? book.id : isbn;
+  }
+
+  /// Publish a small, age-filtered group as soon as it is available.
+  /// Continue until the requested display quota is filled or all sources
+  /// are exhausted. A failed provider is skipped for this attempt, not
+  /// permanently consumed; retries resume the unfinished quota.
+  Future<BookSearchBatch> loadNext({
+    int count = 10,
+    required bool Function() isCancelled,
+    required void Function(List<Book>) onBooks,
+  }) async {
+    if (_loading || isCancelled()) {
+      return BookSearchBatch(books: const [], hasMore: hasMore);
+    }
+    _loading = true;
+    if (_remaining == 0) _remaining = count.clamp(1, 30).toInt();
+    final delivered = <Book>[];
+    final failedProviders = <String>{};
+    try {
+      while (_remaining > 0 && hasMore && !isCancelled()) {
+        if (_pending.isNotEmpty) {
+          final group = <Book>[];
+          while (group.length < _remaining && _pending.isNotEmpty) {
+            group.add(_pending.removeFirst());
+          }
+          // Retain the existing safety enrichment; do not reveal a book
+          // before its age information has been checked.
+          final safe = _repository._filterForViewer(
+            await _repository._enrichRakutenBooks(group),
+          );
+          if (isCancelled()) break;
+          if (safe.isNotEmpty) {
+            _remaining -= safe.length;
+            delivered.addAll(safe);
+            onBooks(safe);
+          }
+          continue;
+        }
+
+        if (_sources.every((source) => failedProviders.contains(source.family))) break;
+        final source = _sources.removeFirst();
+        if (failedProviders.contains(source.family)) {
+          _sources.addLast(source);
+          continue;
+        }
+        List<Book> books;
+        try {
+          if (source.endpoint == 'ndl') {
+            final size = min(100, 501 - source.position);
+            final field = source.field!;
+            final injected = _repository.fieldFetcher;
+            final result = injected != null
+                ? await injected(field, source.term, source.provider!,
+                    source.position, size)
+                : await NdlApi.searchPage(
+                    title: field == BookSearchField.title ? source.term : null,
+                    creator: field == BookSearchField.author ? source.term : null,
+                    publisher: field == BookSearchField.publisher ? source.term : null,
+                    provider: source.provider!,
+                    start: source.position, count: size,
+                  );
+            if (result.temporarilyUnavailable) {
+              throw const _CatalogTemporarilyUnavailable();
+            }
+            books = result.books;
+            source.position += result.rawCount;
+            if (result.hasMore && result.rawCount > 0 && source.position <= 500) {
+              _sources.addLast(source);
+            }
+          } else {
+            final injected = _repository.progressiveRakutenFetcher;
+            final result = injected != null
+                ? await injected(source.endpoint, source.term,
+                    source.field?.apiName, source.position, 30)
+                : await RakutenApi.searchCatalogWindow(
+                    endpoint: source.endpoint, keyword: source.term,
+                    field: source.field?.apiName, page: source.position, count: 30,
+                  );
+            if (result.temporarilyUnavailable) {
+              throw const _CatalogTemporarilyUnavailable();
+            }
+            books = result.books;
+            source.position++;
+            if (result.hasMore && source.position <= 100) {
+              _sources.addLast(source);
+            }
+          }
+        } catch (_) {
+          failedProviders.add(source.family);
+          _sources.addLast(source);
+          continue;
+        }
+        if (isCancelled()) break;
+        // Display matching books in their original provider order.
+        // Do not infer field priority, allocate slots, or rerank the results.
+        final matches = books.where((book) =>
+            BookRepository.matchesSearchQuery(book, query, target: target) &&
+            _seen.add(_key(book)));
+        _pending.addAll(matches);
+      }
+      final unavailable = _remaining > 0 && _sources.isNotEmpty &&
+          _pending.isEmpty && failedProviders.isNotEmpty;
+      if (!hasMore) _remaining = 0;
+      return BookSearchBatch(
+        books: delivered, hasMore: hasMore,
+        temporarilyUnavailable: unavailable,
+      );
+    } finally {
+      _loading = false;
+    }
+  }
+}
+
+class _ProgressiveSource {
+  _ProgressiveSource(this.endpoint, this.term, {this.field, this.provider});
+  final String endpoint;
+  final String term;
+  final BookSearchField? field;
+  final String? provider;
+  int position = 1;
+  String get family => endpoint == 'ndl' ? 'ndl' : 'rakuten';
 }
 
 class _RankedBook {

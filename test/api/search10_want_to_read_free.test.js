@@ -13,12 +13,20 @@ test('all book search surfaces request ten results with paging', () => {
   const profile = read('lib/screens/profile_book_search_screen.dart');
 
   assert.match(repo, /String query, \{int page = 1, int count = 10\}/);
-  assert.match(repo, /final slot = output\.length % 10/);
-  assert.match(repo, /final preferred = slot < 4 \? 0 : \(slot < 7 \? 1 : 2\)/);
+  const progressive = repo.slice(repo.indexOf('class BookSearchSession'), repo.indexOf('class _ProgressiveSource'));
+  assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority/);
+  assert.match(progressive, /_pending\.addAll\(matches\)/);
+  assert.match(progressive, /target: target/);
   assert.match(home, /count: 10,/);
-  assert.match(profile, /searchBooksPage\(query, page: 1, count: 10\)/);
-  assert.match(profile, /page: page, count: 10/);
+  assert.match(home, /session\.loadNext\(\s*count: 10,/);
+  assert.match(profile, /session\.loadNext\(\s*count: 10,/);
+  assert.match(home, /onBooks: \(books\)/);
+  assert.match(profile, /onBooks: \(books\)/);
   assert.match(profile, /さらに10件読み込む/);
+  assert.match(home, /target: bookSearchTarget/);
+  assert.match(profile, /target: _searchTarget/);
+  assert.match(read('lib/screens/book_list_screen.dart'), /BookSearchTargetButton\(/);
+  assert.match(profile, /BookSearchTargetButton\(/);
 });
 
 test('want-to-read is usable without a subscription, but still respects profile privacy', () => {

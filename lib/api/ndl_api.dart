@@ -71,7 +71,7 @@ class NdlApi {
     int count = 20,
     String genre = '',
   }) async {
-    if (start < 1 || count < 1 || count > 50 || start + count > 501) {
+    if (start < 1 || count < 1 || count > 100 || start + count > 501) {
       return const NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
     }
     try {
