@@ -27,6 +27,20 @@ test('NDL proxy uses documented provider and 1-based index', async () => {
   assert.equal(url.searchParams.get('title'),'文学');
 });
 
+test('NDL interactive search accepts a 100-record window but rejects 101', async () => {
+  let upstream = '';
+  const handler = ndl.createHandler({request: async url => {
+    upstream = url;
+    return {ok: true, text: async () => '<rss/>'};
+  }});
+  const accepted = recorder();
+  await handler({method:'GET',query:{title:'文学',cnt:'100',idx:'1'}},accepted);
+  assert.equal(new URL(upstream).searchParams.get('cnt'), '100');
+  const rejected = recorder();
+  await handler({method:'GET',query:{title:'文学',cnt:'101',idx:'1'}},rejected);
+  assert.equal(rejected.statusCode, 400);
+});
+
 test('NDL proxy allows NDL-owned foreign-book catalog records',async()=>{
   const handler = ndl.createHandler({request:async url => ({
     ok:true,text:async()=>'<rss><channel></channel></rss>'

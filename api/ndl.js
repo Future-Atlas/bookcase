@@ -21,7 +21,7 @@ function createHandler({ request = (...args) => fetch(...args) } = {}) {
     const cnt = Number(input.cnt || 20);
     const idx = Number(input.idx || 1);
     if (!PROVIDERS.has(provider) || !Number.isInteger(cnt) ||
-        cnt < 1 || cnt > 50 || !Number.isInteger(idx) ||
+        cnt < 1 || cnt > 100 || !Number.isInteger(idx) ||
         idx < 1 || idx + cnt > 501) {
       return res.status(400).json({ error: "invalid_catalog_query" });
     }
