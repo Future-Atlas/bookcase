@@ -119,7 +119,8 @@ class BookRepository {
 
   static String _foldKatakanaToHiragana(String input) =>
       String.fromCharCodes(input.runes.map((codePoint) {
-        if (codePoint >= 0x30A1 && codePoint <= 0x30F6) {
+        if ((codePoint >= 0x30A1 && codePoint <= 0x30F6) ||
+            codePoint == 0x30FD || codePoint == 0x30FE) {
           return codePoint - 0x60;
         }
         return codePoint;
@@ -132,7 +133,7 @@ class BookRepository {
 
   static String _normalizeForSearch(String input) =>
       _foldKatakanaToHiragana(_foldFullWidthAscii(input).toLowerCase())
-          .replaceAll(RegExp(r'[^0-9a-zぁ-ん一-龥々]+'), '');
+          .replaceAll(RegExp(r'[^0-9a-zぁ-ゖゝゞ一-龥々]+'), '');
 
   static String _normalizeForExact(String input) =>
       _foldKatakanaToHiragana(_foldFullWidthAscii(input.trim()).toLowerCase())
@@ -967,7 +968,11 @@ class BookSearchSession {
     // No inferred author/title/publisher priorities or quotas. All-mode
     // uses the broad endpoint and a fixed enumeration of field fallbacks.
     final fields = selected == null ? BookSearchField.values : [selected];
-    final variants = RakutenApi.buildSearchKeywordVariants(query);
+    final kanaTerms = RakutenApi.buildKanaSearchKeywordVariants(query);
+    final variants = <String>{
+      for (final term in kanaTerms)
+        ...RakutenApi.buildSearchKeywordVariants(term),
+    };
     final foreignFirst = RegExp(r'[a-zA-Z]').hasMatch(query) &&
         !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(query);
     final endpoints = foreignFirst ? ['foreign', 'book'] : ['book', 'foreign'];
@@ -977,20 +982,27 @@ class BookSearchSession {
           _sources.add(_ProgressiveSource('total', term));
         }
       }
+      // Try the alternate kana spelling promptly on the same endpoint.
+      // If the first response already fills the display quota, loadNext
+      // stops before sending this extra request.
       for (final endpoint in endpoints) {
-        for (final field in fields) {
-          _sources.add(_ProgressiveSource(endpoint, query, field: field));
+        for (final term in kanaTerms) {
+          for (final field in fields) {
+            _sources.add(_ProgressiveSource(endpoint, term, field: field));
+          }
         }
       }
     }
     // Try NDL without switching the selected field, even when the
     // preferred catalogue returns no matches.
-    for (final field in fields) {
-      _sources.add(_ProgressiveSource('ndl', query, field: field,
-          provider: NdlApi.national));
+    for (final term in kanaTerms) {
+      for (final field in fields) {
+        _sources.add(_ProgressiveSource('ndl', term, field: field,
+            provider: NdlApi.national));
+      }
     }
     if (_repository._stagingRakuten) {
-      for (final term in variants.skip(1)) {
+      for (final term in variants.where((term) => !kanaTerms.contains(term))) {
         for (final endpoint in endpoints) {
           for (final field in fields) {
             _sources.add(_ProgressiveSource(endpoint, term, field: field));
@@ -1000,7 +1012,7 @@ class BookSearchSession {
     }
     for (final provider in [NdlApi.national, NdlApi.inProcess]) {
       for (final term in variants) {
-        if (provider == NdlApi.national && term == query) continue;
+        if (provider == NdlApi.national && kanaTerms.contains(term)) continue;
         for (final field in fields) {
           _sources.add(_ProgressiveSource('ndl', term, field: field,
               provider: provider));
