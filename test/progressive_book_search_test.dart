@@ -82,6 +82,44 @@ void main() {
     expect(requests, [1, 101, 201]);
   });
 
+  test('spare matching candidates are reused before further calls', () async {
+    var calls = 0;
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (_, __, ___, ____, count) async {
+        calls++;
+        return RakutenKeywordSearchBatch(
+          books: List.generate(count, (i) => candidate(i + 1)), hasMore: false,
+        );
+      },
+    );
+    final session = repo.createProgressiveSearch('村上');
+    final shown = <Book>[];
+    for (var page = 0; page < 3; page++) {
+      final result = await session.loadNext(
+        isCancelled: () => false, onBooks: shown.addAll,
+      );
+      expect(result.books.length, 10);
+    }
+    expect(calls, 1);
+    expect(shown.map((book) => book.id).toSet().length, 30);
+  });
+
+  test('exhausted sources return fewer than ten instead of looping', () async {
+    final repo = BookRepository(
+      stagingRakuten: false,
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (_, __, ___, ____, _____) async => empty,
+    );
+    final result = await repo.createProgressiveSearch('村上').loadNext(
+      isCancelled: () => false, onBooks: (_) => fail('unexpected book'),
+    );
+    expect(result.books, isEmpty);
+    expect(result.hasMore, isFalse);
+    expect(result.temporarilyUnavailable, isFalse);
+  });
+
   test('cancelled query never publishes or starts another upstream request', () async {
     final response = Completer<RakutenKeywordSearchBatch>();
     var calls = 0;
