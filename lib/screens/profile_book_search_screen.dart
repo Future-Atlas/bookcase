@@ -58,10 +58,13 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     if (query == _lastInput && composing == _wasComposing) return;
     _lastInput = query;
     _wasComposing = composing;
-    // Invalidate any outstanding page before the next debounce fires.
+    // Invalidate any outstanding page immediately when input changes.
     _searchGeneration++;
     if (composing) {
       setState(() {
+        _results = [];
+        _activeSearch = null;
+        _hasSearched = false;
         _isSearching = false;
         _isLoadingMore = false;
         _hasMore = false;
@@ -272,7 +275,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   Widget _buildSearchBody() {
-    if (_isSearching && _results.isEmpty) {
+    if ((_isSearching || _isLoadingMore) && _results.isEmpty) {
       return const Center(
         child: CircularProgressIndicator(color: Color(0xFFFF3B30)),
       );

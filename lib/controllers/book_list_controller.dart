@@ -165,6 +165,11 @@ class BookListController extends ChangeNotifier {
     // Searching those transient values wastes the shared catalogue quota and
     // can make the final, committed query appear to return no results.
     if (composing) {
+      _bookSearchSession = null;
+      searchResults = [];
+      userSearchResults = [];
+      _searchResultIds.clear();
+      hasMoreSearch = false;
       isSearching = false;
       searchTemporarilyUnavailable = false;
       notifyListeners();
@@ -172,6 +177,7 @@ class BookListController extends ChangeNotifier {
     }
 
     if (searchQuery.isEmpty) {
+      _bookSearchSession = null;
       searchTemporarilyUnavailable = false;
       isSearching = false;
       hasMoreSearch = true;
@@ -204,11 +210,17 @@ class BookListController extends ChangeNotifier {
     }
   }
 
-  // The keyboard search/Enter action should not wait for the debounce.
-  // A completed or already-running query is not submitted a second time.
+  // Book input already starts immediately. Enter may retry a failed search;
+  // profile searches still submit their pending debounce without duplication.
   void submitSearch() {
-    if (_searchDebounce?.isActive != true) return;
     if (isComposingSearchInput(searchController.value)) return;
+    if (!userSearchMode) {
+      if (searchTemporarilyUnavailable && !isSearching) {
+        unawaited(retrySearchBooks());
+      }
+      return;
+    }
+    if (_searchDebounce?.isActive != true) return;
     _searchDebounce!.cancel();
     _runSearch();
   }
@@ -221,6 +233,7 @@ class BookListController extends ChangeNotifier {
     if (userSearchMode == enabled) return;
     _searchGeneration++;
     userSearchMode = enabled;
+    _bookSearchSession = null;
     _searchDebounce?.cancel();
     isSearching = false;
     hasMoreSearch = true;
@@ -269,7 +282,8 @@ class BookListController extends ChangeNotifier {
   Future<void> _searchBooks({required bool reset}) async {
     final generation = _searchGeneration;
     final query = searchQuery.trim();
-    if (query.isEmpty || userSearchMode) {
+    if (query.isEmpty || userSearchMode ||
+        isComposingSearchInput(searchController.value)) {
       isSearching = false;
       notifyListeners();
       return;
@@ -318,12 +332,7 @@ class BookListController extends ChangeNotifier {
       }
       searchTemporarilyUnavailable = false;
 
-      for (final book in batch.books) {
-        if (_searchResultIds.add(book.id)) {
-          searchResults.add(book);
-        }
-      }
-
+      // All books were already appended as their safe groups arrived.
       searchPage = requestedPage + 1;
       hasMoreSearch = batch.hasMore;
     } catch (_) {
@@ -342,14 +351,16 @@ class BookListController extends ChangeNotifier {
   }
 
   Future<void> retrySearchBooks() async {
-    if (searchQuery.isEmpty || userSearchMode || isSearching) return;
+    if (searchQuery.isEmpty || userSearchMode || isSearching ||
+        isComposingSearchInput(searchController.value)) return;
     // A failed load-more should NOT throw away the already displayed books.
     await _searchBooks(reset: _bookSearchSession == null);
   }
 
   Future<void> loadMoreSearchResults() async {
-    if (userSearchMode || searchQuery.isEmpty || isSearching) return;
-    if (!hasMoreSearch) return;
+    if (userSearchMode || searchQuery.isEmpty || isSearching ||
+        isComposingSearchInput(searchController.value)) return;
+    if (!hasMoreSearch || _bookSearchSession == null) return;
     await _searchBooks(reset: false);
   }
 
