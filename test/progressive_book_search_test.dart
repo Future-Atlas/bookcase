@@ -17,6 +17,54 @@ Book candidate(int index, {
 const empty = NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
 
 void main() {
+  test('publisher target only accepts partial matches in publisher metadata', () {
+    final titleMatch = candidate(1, title: '講談社の歴史');
+    final authorMatch = candidate(2, author: '講談社編集部');
+    final publisherMatch = candidate(3, publisher: '講談社');
+    for (final book in [titleMatch, authorMatch]) {
+      expect(BookRepository.matchesSearchQuery(book, '講談',
+          target: BookSearchTarget.publisher), isFalse);
+    }
+    expect(BookRepository.matchesSearchQuery(publisherMatch, '講談',
+        target: BookSearchTarget.publisher), isTrue);
+  });
+
+  test('publisher mode queries publisherName and keeps provider arrival order', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        expect(field, 'publisherName');
+        calls.add(endpoint);
+        return RakutenKeywordSearchBatch(
+          books: endpoint == 'book' ? [
+            candidate(1, title: '講談社の歴史'),
+            candidate(2, publisher: '講談社インターナショナル'),
+            candidate(3, publisher: '講談社'),
+          ] : [],
+          hasMore: false,
+        );
+      },
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.publisher);
+        return provider == NdlApi.national && term == '講談'
+            ? NdlSearchBatch(
+                books: [candidate(4, publisher: '講談社')],
+                rawCount: 1, hasMore: false,
+              )
+            : empty;
+      },
+    );
+    final result = await repo.createProgressiveSearch('講談',
+        target: BookSearchTarget.publisher).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(calls, ['book', 'foreign']);
+    expect(result.books.map((book) => book.id), ['book-2', 'book-3', 'book-4']);
+  });
+
+
   test('kana fallback is generic, bidirectional and preserves mixed scripts', () {
     expect(RakutenApi.buildKanaSearchKeywordVariants('なると'), ['なると', 'ナルト']);
     expect(RakutenApi.buildKanaSearchKeywordVariants('ナルト'), ['ナルト', 'なると']);
