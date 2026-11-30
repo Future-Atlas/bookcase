@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import '../repositories/book_repository.dart';
 
-/// Two explicit, immediately visible choices shared by all interactive
-/// catalogue search screens. Legacy all/publisher targets are not exposed.
+/// Three explicit, immediately visible choices shared by the interactive
+/// catalogue search screens. The legacy all-fields target is not exposed.
 class BookSearchTargetButton extends StatelessWidget {
   const BookSearchTargetButton({
     super.key,
@@ -16,16 +16,18 @@ class BookSearchTargetButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final selected = target == BookSearchTarget.author
-        ? BookSearchTarget.author
-        : BookSearchTarget.title;
-    const options = [BookSearchTarget.title, BookSearchTarget.author];
+    const options = [
+      BookSearchTarget.title,
+      BookSearchTarget.author,
+      BookSearchTarget.publisher,
+    ];
+    final selected = options.contains(target) ? target : BookSearchTarget.title;
     return Semantics(
       label: '検索対象',
       container: true,
       child: SizedBox(
         key: const ValueKey('book-search-target-button'),
-        width: 168,
+        width: 240,
         child: Material(
           color: colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(12),
@@ -47,23 +49,28 @@ class BookSearchTargetButton extends StatelessWidget {
                           key: ValueKey('book-search-target-${option.name}'),
                           borderRadius: BorderRadius.circular(9),
                           onTap: () => onChanged(option),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4, vertical: 8,
-                            ),
-                            child: Text(
-                              option.label,
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: selected == option
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                                color: selected == option
-                                    ? colors.onPrimary
-                                    : colors.onSurfaceVariant,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 8,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  option.label,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: selected == option
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: selected == option
+                                        ? colors.onPrimary
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
                             ),
                           ),

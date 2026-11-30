@@ -1131,33 +1131,52 @@ class _BookListScreenState extends State<BookListScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Wrap(
-              alignment: _controller.userSearchMode
-                  ? WrapAlignment.end
-                  : WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                if (!_controller.userSearchMode)
-                  BookSearchTargetButton(
-                    target: _controller.bookSearchTarget,
-                    onChanged: _controller.setBookSearchTarget,
-                  ),
-                Row(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final userToggle = Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'ユーザー検索',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    const Flexible(
+                      child: Text(
+                        'ユーザー検索',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
                     ),
                     Switch(
                       value: _controller.userSearchMode,
                       onChanged: _setUserSearchMode,
                     ),
                   ],
-                ),
-              ],
+                );
+                if (_controller.userSearchMode) {
+                  return Align(alignment: Alignment.centerRight, child: userToggle);
+                }
+                final targets = BookSearchTargetButton(
+                  target: _controller.bookSearchTarget,
+                  onChanged: _controller.setBookSearchTarget,
+                );
+                // Keep all three labels legible on narrow screens instead of
+                // squeezing them beside the user-search switch.
+                final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
+                if (constraints.maxWidth >= 240 + 80 * textScale + 78) {
+                  return Row(
+                    children: [
+                      targets,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Align(alignment: Alignment.centerRight, child: userToggle),
+                      ),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(alignment: Alignment.centerRight, child: userToggle),
+                    targets,
+                  ],
+                );
+              },
             ),
           ),
           const Divider(height: 1),
