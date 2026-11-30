@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import '../repositories/book_repository.dart';
 
-/// Explicit field selection used by both catalogue search entry points.
+/// Two explicit, immediately visible choices shared by all interactive
+/// catalogue search screens. Legacy all/publisher targets are not exposed.
 class BookSearchTargetButton extends StatelessWidget {
   const BookSearchTargetButton({
     super.key,
@@ -14,26 +15,65 @@ class BookSearchTargetButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<BookSearchTarget>(
-      key: const ValueKey('book-search-target-button'),
-      tooltip: '検索対象を選択',
-      initialValue: target,
-      onSelected: onChanged,
-      itemBuilder: (context) => [
-        for (final option in BookSearchTarget.values)
-          PopupMenuItem(
-            value: option,
-            child: Text(option.label),
+    final colors = Theme.of(context).colorScheme;
+    final selected = target == BookSearchTarget.author
+        ? BookSearchTarget.author
+        : BookSearchTarget.title;
+    const options = [BookSearchTarget.title, BookSearchTarget.author];
+    return Semantics(
+      label: '検索対象',
+      container: true,
+      child: SizedBox(
+        key: const ValueKey('book-search-target-button'),
+        width: 168,
+        child: Material(
+          color: colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(3),
+            child: Row(
+              children: [
+                for (final option in options)
+                  Expanded(
+                    child: Semantics(
+                      selected: selected == option,
+                      button: true,
+                      child: Material(
+                        color: selected == option
+                            ? colors.primary
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                        child: InkWell(
+                          key: ValueKey('book-search-target-${option.name}'),
+                          borderRadius: BorderRadius.circular(9),
+                          onTap: () => onChanged(option),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4, vertical: 8,
+                            ),
+                            child: Text(
+                              option.label,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: selected == option
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: selected == option
+                                    ? colors.onPrimary
+                                    : colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(target.label, style: const TextStyle(fontSize: 13)),
-            const Icon(Icons.arrow_drop_down, size: 20),
-          ],
         ),
       ),
     );

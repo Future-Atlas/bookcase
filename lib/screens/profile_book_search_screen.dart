@@ -26,7 +26,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _lastInput = '';
   bool _wasComposing = false;
-  BookSearchTarget _searchTarget = BookSearchTarget.all;
+  BookSearchTarget _searchTarget = BookSearchTarget.title;
   List<Book> _results = [];
   bool _isSearching = false;
   bool _hasSearched = false;
@@ -258,43 +258,47 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: TextField(
-                controller: _searchController,
-                autofocus: true,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) {
-                  if (_wasComposing) return;
-                  // Committed input has already started the search.
-                  if (_searchUnavailable) _retryFailedPage();
-                },
-                style: const TextStyle(color: Colors.black87),
-                decoration: InputDecoration(
-                  hintText: _searchTarget.hint,
-                  hintStyle: const TextStyle(color: Colors.black45),
-                  prefixIcon: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: BookSearchTargetButton(
-                      target: _searchTarget,
-                      onChanged: _setSearchTarget,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BookSearchTargetButton(
+                    target: _searchTarget,
+                    onChanged: _setSearchTarget,
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) {
+                      if (_wasComposing) return;
+                      // Committed input has already started the search.
+                      if (_searchUnavailable) _retryFailedPage();
+                    },
+                    style: const TextStyle(color: Colors.black87),
+                    decoration: InputDecoration(
+                      hintText: _searchTarget.hint,
+                      hintStyle: const TextStyle(color: Colors.black45),
+                      prefixIcon: const Icon(Icons.search, color: Colors.black54),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              onPressed: _searchController.clear,
+                              icon: const Icon(Icons.clear, color: Colors.black54),
+                            ),
+                      filled: true,
+                      fillColor: Colors.white,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.black54),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.black, width: 2),
+                      ),
                     ),
-                  ),
-                  suffixIcon: _searchController.text.isEmpty
-                      ? null
-                      : IconButton(
-                          onPressed: _searchController.clear,
-                          icon: const Icon(Icons.clear, color: Colors.black54),
-                        ),
-                  filled: true,
-                  fillColor: Colors.white,
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.black54),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.black, width: 2),
-                  ),
-                ),
+              ),
+                ],
               ),
             ),
             Expanded(child: _buildSearchBody()),

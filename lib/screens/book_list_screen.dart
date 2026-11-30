@@ -1113,7 +1113,6 @@ class _BookListScreenState extends State<BookListScreen> {
   Widget _buildSearchBar() {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
-      height: 96,
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -1128,65 +1127,66 @@ class _BookListScreenState extends State<BookListScreen> {
         ],
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            height: 42,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Wrap(
+              alignment: _controller.userSearchMode
+                  ? WrapAlignment.end
+                  : WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 if (!_controller.userSearchMode)
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: BookSearchTargetButton(
-                          target: _controller.bookSearchTarget,
-                          onChanged: _controller.setBookSearchTarget,
-                        ),
-                      ),
-                    ),
+                  BookSearchTargetButton(
+                    target: _controller.bookSearchTarget,
+                    onChanged: _controller.setBookSearchTarget,
                   ),
-                const Text(
-                  'ユーザー検索',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'ユーザー検索',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    Switch(
+                      value: _controller.userSearchMode,
+                      onChanged: _setUserSearchMode,
+                    ),
+                  ],
                 ),
-                Switch(
-                  value: _controller.userSearchMode,
-                  onChanged: _setUserSearchMode,
-                ),
-                const SizedBox(width: 6),
               ],
             ),
           ),
           const Divider(height: 1),
-          Expanded(
-            child: TextField(
-              controller: _controller.searchController,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _controller.submitSearch(),
-              decoration: InputDecoration(
-                hintText: _controller.userSearchMode
-                    ? 'ユーザー名・ユーザーIDで検索'
-                    : _controller.bookSearchTarget.hint,
-                hintStyle: TextStyle(color: Colors.grey[400]),
-                prefixIcon: Icon(
-                  _controller.userSearchMode
-                      ? Icons.person_search
-                      : Icons.search,
-                  color: const Color(0xFFD00303),
-                ),
-                suffixIcon: _controller.searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: _controller.searchController.clear,
-                      )
-                    : null,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
+          TextField(
+            controller: _controller.searchController,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _controller.submitSearch(),
+            decoration: InputDecoration(
+              hintText: _controller.userSearchMode
+                  ? 'ユーザー名・ユーザーIDで検索'
+                  : _controller.bookSearchTarget.hint,
+              hintStyle: TextStyle(color: Colors.grey[400]),
+              prefixIcon: Icon(
+                _controller.userSearchMode
+                    ? Icons.person_search
+                    : Icons.search,
+                color: const Color(0xFFD00303),
+              ),
+              suffixIcon: _controller.searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: _controller.searchController.clear,
+                    )
+                  : null,
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
               ),
             ),
           ),
