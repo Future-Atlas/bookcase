@@ -14,7 +14,8 @@ import '../services/supabase_service.dart';
 class BookListController extends ChangeNotifier {
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
-  Timer? _searchDebounce;
+  Timer? _searchDebounce; // Only used for user/profile searches.
+  BookSearchSession? _bookSearchSession;
   bool _searchWasComposing = false;
   bool isLoading = true;
   bool isLoadingRecommended = true;
@@ -140,6 +141,7 @@ class BookListController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _searchGeneration++;
     _featuredLookupGeneration++;
     searchController.removeListener(_onSearchChanged);
     _searchDebounce?.cancel();
@@ -185,7 +187,11 @@ class BookListController extends ChangeNotifier {
     isSearching = true;
     notifyListeners();
 
-    _searchDebounce = Timer(const Duration(milliseconds: 400), _runSearch);
+    if (userSearchMode) {
+      _searchDebounce = Timer(const Duration(milliseconds: 400), _runSearch);
+    } else {
+      _runSearch();
+    }
   }
 
   void _runSearch() {
@@ -228,7 +234,11 @@ class BookListController extends ChangeNotifier {
     if (searchQuery.isEmpty || isComposingSearchInput(searchController.value)) return;
     isSearching = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 200), _runSearch);
+    if (userSearchMode) {
+      _searchDebounce = Timer(const Duration(milliseconds: 200), _runSearch);
+    } else {
+      _runSearch();
+    }
   }
 
   Future<void> _searchUsers() async {
@@ -266,6 +276,7 @@ class BookListController extends ChangeNotifier {
     }
 
     if (reset) {
+      _bookSearchSession = _repository.createProgressiveSearch(query);
       hasMoreSearch = true;
       searchTemporarilyUnavailable = false;
       searchPage = 1;
@@ -280,10 +291,20 @@ class BookListController extends ChangeNotifier {
 
     try {
       final requestedPage = searchPage;
-      final batch = await _repository.searchBooksPage(
-        query,
-        page: requestedPage,
+      final session = _bookSearchSession;
+      if (session == null) return;
+      bool cancelled() => _disposed || generation != _searchGeneration ||
+          userSearchMode || query != searchQuery.trim();
+      final batch = await session.loadNext(
         count: 10,
+        isCancelled: cancelled,
+        onBooks: (books) {
+          if (cancelled()) return;
+          for (final book in books) {
+            if (_searchResultIds.add(book.id)) searchResults.add(book);
+          }
+          notifyListeners();
+        },
       );
 
       // 入力中に別の検索が始まった場合は、古い結果を画面へ反映しない。
@@ -323,7 +344,7 @@ class BookListController extends ChangeNotifier {
   Future<void> retrySearchBooks() async {
     if (searchQuery.isEmpty || userSearchMode || isSearching) return;
     // A failed load-more should NOT throw away the already displayed books.
-    await _searchBooks(reset: searchResults.isEmpty);
+    await _searchBooks(reset: _bookSearchSession == null);
   }
 
   Future<void> loadMoreSearchResults() async {
@@ -411,6 +432,14 @@ class BookListController extends ChangeNotifier {
     if (accessChanged) {
       // Never retain adult-visible cards when view permissions change.
       _catalogRepository = BookRepository(allowAdultContent: canViewAdult);
+      // Discard a search created under the previous visibility permissions.
+      if (!userSearchMode && searchQuery.isNotEmpty) {
+        _searchGeneration++;
+        _bookSearchSession = null;
+        searchResults = [];
+        _searchResultIds.clear();
+        if (!isComposingSearchInput(searchController.value)) _runSearch();
+      }
       recommendedPage = japanesePage = westernPage = popularPage = 1;
       hasMoreRecommended = hasMoreJapanese = hasMoreWestern = hasMorePopular = true;
       _recommendedPageCache.clear();

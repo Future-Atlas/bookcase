@@ -16,8 +16,10 @@ test('all book search surfaces request ten results with paging', () => {
   assert.match(repo, /final slot = output\.length % 10/);
   assert.match(repo, /final preferred = slot < 4 \? 0 : \(slot < 7 \? 1 : 2\)/);
   assert.match(home, /count: 10,/);
-  assert.match(profile, /searchBooksPage\(query, page: 1, count: 10\)/);
-  assert.match(profile, /page: page, count: 10/);
+  assert.match(home, /session\.loadNext\(\s*count: 10,/);
+  assert.match(profile, /session\.loadNext\(\s*count: 10,/);
+  assert.match(home, /onBooks: \(books\)/);
+  assert.match(profile, /onBooks: \(books\)/);
   assert.match(profile, /さらに10件読み込む/);
 });
 

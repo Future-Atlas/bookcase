@@ -23,7 +23,6 @@ class ProfileBookSearchScreen extends StatefulWidget {
 
 class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
-  Timer? _debounce;
   String _lastInput = '';
   bool _wasComposing = false;
   List<Book> _results = [];
@@ -32,9 +31,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   bool _isLoadingMore = false;
   bool _hasMore = false;
   bool _searchUnavailable = false;
-  int _nextPage = 1;
-  BookRepository? _activeRepository;
-  String _activeQuery = '';
+  BookSearchSession? _activeSearch;
   int _searchGeneration = 0;
   final Map<String, Future<bool>> _readStatusFutures = {};
   final Map<String, Future<bool>> _wantedStatusFutures = {};
@@ -47,7 +44,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
+    _searchGeneration++;
     _searchController
       ..removeListener(_scheduleSearch)
       ..dispose();
@@ -61,7 +58,6 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     if (query == _lastInput && composing == _wasComposing) return;
     _lastInput = query;
     _wasComposing = composing;
-    _debounce?.cancel();
     // Invalidate any outstanding page before the next debounce fires.
     _searchGeneration++;
     if (composing) {
@@ -80,23 +76,12 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
         _isLoadingMore = false;
         _hasMore = false;
         _searchUnavailable = false;
-        _activeRepository = null;
-        _activeQuery = '';
-        _nextPage = 1;
+        _activeSearch = null;
         _hasSearched = false;
       });
       return;
     }
-    setState(() {
-      _isSearching = true;
-      _isLoadingMore = false;
-      _hasMore = false;
-      _searchUnavailable = false;
-    });
-    _debounce = Timer(const Duration(milliseconds: 400), () {
-      _debounce = null;
-      _search(query);
-    });
+    unawaited(_search(query));
   }
 
   Future<void> _search(String query) async {
@@ -107,8 +92,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       _isLoadingMore = false;
       _hasMore = false;
       _searchUnavailable = false;
-      _nextPage = 1;
-      _activeQuery = query;
+      _activeSearch = null;
       _hasSearched = true;
     });
     try {
@@ -116,14 +100,20 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       final allowAdultContent = await service.canViewAdultContent();
       if (!mounted || generation != _searchGeneration) return;
       final repository = BookRepository(allowAdultContent: allowAdultContent);
-      _activeRepository = repository;
-      final batch = await repository.searchBooksPage(query, page: 1, count: 10);
+      final session = repository.createProgressiveSearch(query);
+      _activeSearch = session;
+      final batch = await session.loadNext(
+        count: 10,
+        isCancelled: () => !mounted || generation != _searchGeneration,
+        onBooks: (books) {
+          if (!mounted || generation != _searchGeneration) return;
+          setState(() => _results.addAll(books));
+        },
+      );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
-        _results = batch.books;
         _hasMore = batch.hasMore && !batch.temporarilyUnavailable;
         _searchUnavailable = batch.temporarilyUnavailable;
-        _nextPage = 2;
         _isSearching = false;
       });
     } catch (_) {
@@ -137,14 +127,18 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   Future<void> _loadMore() async {
-    final repo = _activeRepository;
-    if (repo == null || !_hasMore || _isSearching || _isLoadingMore) return;
+    final session = _activeSearch;
+    if (session == null || !_hasMore || _isSearching || _isLoadingMore) return;
     final generation = _searchGeneration;
-    final page = _nextPage;
     setState(() => _isLoadingMore = true);
     try {
-      final batch = await repo.searchBooksPage(
-        _activeQuery, page: page, count: 10,
+      final batch = await session.loadNext(
+        count: 10,
+        isCancelled: () => !mounted || generation != _searchGeneration,
+        onBooks: (books) {
+          if (!mounted || generation != _searchGeneration) return;
+          setState(() => _results.addAll(books));
+        },
       );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -152,10 +146,8 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
           _searchUnavailable = true;
           _hasMore = false;
         } else {
-          final seen = _results.map((book) => book.id).toSet();
-          _results.addAll(batch.books.where((book) => seen.add(book.id)));
           _hasMore = batch.hasMore;
-          _nextPage = page + 1;
+          _searchUnavailable = false;
         }
         _isLoadingMore = false;
       });
@@ -171,7 +163,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
   void _retryFailedPage() {
     if (!_searchUnavailable || _isSearching || _isLoadingMore) return;
-    if (_results.isEmpty) {
+    if (_activeSearch == null) {
       _search(_searchController.text.trim());
       return;
     }
@@ -243,12 +235,10 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                 controller: _searchController,
                 autofocus: true,
                 textInputAction: TextInputAction.search,
-                onSubmitted: (value) {
-                  if (_wasComposing || _debounce?.isActive != true) return;
-                  _debounce!.cancel();
-                  _debounce = null;
-                  final query = value.trim();
-                  if (query.isNotEmpty) _search(query);
+                onSubmitted: (_) {
+                  if (_wasComposing) return;
+                  // Committed input has already started the search.
+                  if (_searchUnavailable) _retryFailedPage();
                 },
                 style: const TextStyle(color: Colors.black87),
                 decoration: InputDecoration(
@@ -282,7 +272,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   Widget _buildSearchBody() {
-    if (_isSearching) {
+    if (_isSearching && _results.isEmpty) {
       return const Center(
         child: CircularProgressIndicator(color: Color(0xFFFF3B30)),
       );
@@ -300,7 +290,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                 children: [
                   const Text('書籍の取得に失敗しました。再試行してください。'),
                   TextButton(
-                    onPressed: () => _search(_searchController.text.trim()),
+                    onPressed: _retryFailedPage,
                     child: const Text('再試行'),
                   ),
                 ],
@@ -328,11 +318,11 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-      itemCount: _results.length + (_hasMore || _isLoadingMore || _searchUnavailable ? 1 : 0),
+      itemCount: _results.length + (_hasMore || _isSearching || _isLoadingMore || _searchUnavailable ? 1 : 0),
       separatorBuilder: (context, index) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         if (index == _results.length) {
-          if (_isLoadingMore) {
+          if (_isSearching || _isLoadingMore) {
             return const Center(child: CircularProgressIndicator());
           }
           return Center(

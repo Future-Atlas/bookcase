@@ -611,6 +611,35 @@ class RakutenApi {
     );
   }
 
+  /// One upstream request, so the interactive search can publish candidates
+  /// before starting another field or page. The provider permits at most 30.
+  static Future<RakutenKeywordSearchBatch> searchCatalogWindow({
+    required String endpoint,
+    required String keyword,
+    String? field,
+    required int page,
+    int count = 30,
+  }) async {
+    if (endpoint == 'total') {
+      return _searchTotalKeywordPage(
+        keyword: keyword, page: page, count: count,
+      );
+    }
+    final books = await searchBySelectedGenre(
+      selectedGenre: keyword,
+      foreignKeywordSearch: endpoint == 'foreign',
+      keywordSearch: true,
+      searchField: field,
+      page: page,
+      count: count,
+      sort: 'standard',
+      throwOnSearchFailure: true,
+    );
+    return RakutenKeywordSearchBatch(
+      books: books, hasMore: page < 100 && books.length >= count,
+    );
+  }
+
   static Future<RakutenKeywordSearchBatch> _searchTotalKeywordPage({
     required String keyword,
     required int page,
