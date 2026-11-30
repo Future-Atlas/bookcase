@@ -10,15 +10,17 @@ void main() {
     expect(controller.bookSearchTarget, BookSearchTarget.title);
     controller.setBookSearchTarget(BookSearchTarget.author);
     expect(controller.bookSearchTarget, BookSearchTarget.author);
+    controller.setBookSearchTarget(BookSearchTarget.publisher);
+    expect(controller.bookSearchTarget, BookSearchTarget.publisher);
     controller.dispose();
   });
 
-  testWidgets('both search targets are visible and selectable', (tester) async {
+  testWidgets('all three search targets are visible and selectable', (tester) async {
     var target = BookSearchTarget.title;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: StatefulBuilder(
       builder: (context, setState) => Center(
         child: SizedBox(
-          width: 140,
+          width: 220,
           child: BookSearchTargetButton(
             target: target,
             onChanged: (value) => setState(() => target = value),
@@ -29,10 +31,15 @@ void main() {
     expect(find.text('書籍名'), findsOneWidget);
     expect(find.text('著者名'), findsOneWidget);
     expect(find.text('すべて'), findsNothing);
-    expect(find.text('出版社名'), findsNothing);
+    expect(find.text('出版社名'), findsOneWidget);
+    expect(find.byKey(const ValueKey('book-search-target-publisher')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('book-search-target-author')));
     await tester.pumpAndSettle();
     expect(target, BookSearchTarget.author);
+    await tester.tap(find.byKey(const ValueKey('book-search-target-publisher')));
+    await tester.pumpAndSettle();
+    expect(target, BookSearchTarget.publisher);
+    expect(target.hint, '出版社名で検索');
     await tester.tap(find.byKey(const ValueKey('book-search-target-title')));
     await tester.pumpAndSettle();
     expect(target, BookSearchTarget.title);
