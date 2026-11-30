@@ -17,6 +17,153 @@ Book candidate(int index, {
 const empty = NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
 
 void main() {
+  test('kana fallback is generic, bidirectional and preserves mixed scripts', () {
+    expect(RakutenApi.buildKanaSearchKeywordVariants('なると'), ['なると', 'ナルト']);
+    expect(RakutenApi.buildKanaSearchKeywordVariants('ナルト'), ['ナルト', 'なると']);
+    expect(RakutenApi.buildKanaSearchKeywordVariants('あんでぃ・うぃあー'),
+        ['あんでぃ・うぃあー', 'アンディ・ウィアー']);
+    expect(RakutenApi.buildKanaSearchKeywordVariants('蜘蛛の糸'), ['蜘蛛の糸']);
+    expect(RakutenApi.buildKanaSearchKeywordVariants('ONE PIECE'), ['ONE PIECE']);
+  });
+
+  test('title mode recovers NARUTO via a katakana request before other providers', () async {
+    final calls = <String>[];
+    final emitted = <Book>[];
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        expect(endpoint, 'book');
+        expect(field, 'title');
+        calls.add(keyword);
+        return RakutenKeywordSearchBatch(
+          books: keyword == 'なると'
+              ? [candidate(0, title: '大人になると')]
+              : List.generate(12, (i) => candidate(i + 1, title: 'NARUTO―ナルト― $i')),
+          hasMore: false,
+        );
+      },
+      fieldFetcher: (_, __, ___, ____, _____) async => empty,
+    );
+    final result = await repo.createProgressiveSearch('なると',
+        target: BookSearchTarget.title).loadNext(
+          isCancelled: () => false, onBooks: emitted.addAll,
+        );
+    expect(calls, ['なると', 'ナルト']);
+    expect(result.books.length, 10);
+    expect(emitted.first.title, '大人になると');
+    expect(emitted.skip(1).every((book) => book.title.contains('ナルト')), isTrue);
+  });
+
+  test('author mode can fall back from katakana to hiragana without changing field', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        expect(endpoint, 'book');
+        expect(field, 'author');
+        calls.add(keyword);
+        return RakutenKeywordSearchBatch(
+          books: keyword == 'くどうなおこ'
+              ? List.generate(10, (i) => candidate(i, title: '作品 $i', author: 'くどうなおこ'))
+              : [],
+          hasMore: false,
+        );
+      },
+    );
+    final result = await repo.createProgressiveSearch('クドウナオコ',
+        target: BookSearchTarget.author).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(calls, ['クドウナオコ', 'くどうなおこ']);
+    expect(result.books.length, 10);
+  });
+
+  test('NDL fallback uses the same kana spelling variants and field', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      stagingRakuten: false,
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.title);
+        expect(provider, NdlApi.national);
+        expect(count, 100);
+        calls.add(term);
+        return NdlSearchBatch(
+          books: term == 'ナルト'
+              ? List.generate(10, (i) => candidate(i, title: 'NARUTO―ナルト― $i'))
+              : [],
+          rawCount: term == 'ナルト' ? 10 : 0,
+          hasMore: false,
+        );
+      },
+    );
+    final result = await repo.createProgressiveSearch('なると',
+        target: BookSearchTarget.title).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(calls, ['なると', 'ナルト']);
+    expect(result.books.length, 10);
+  });
+
+  test('a full first kana result avoids any extra spelling request', () async {
+    var calls = 0;
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        calls++;
+        expect(keyword, 'なると');
+        expect(field, 'title');
+        return RakutenKeywordSearchBatch(
+          books: List.generate(10, (i) => candidate(i, title: 'なると $i')),
+          hasMore: false,
+        );
+      },
+    );
+    final result = await repo.createProgressiveSearch('なると',
+        target: BookSearchTarget.title).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(result.books.length, 10);
+    expect(calls, 1);
+  });
+
+  test('previously missing author and title are recoverable in the explicit search path', () async {
+    for (final (query, target, field) in [
+      ('芥川', BookSearchTarget.author, BookSearchField.author),
+      ('ストーリーの解剖学', BookSearchTarget.title, BookSearchField.title),
+    ]) {
+      final repo = BookRepository(
+        stagingRakuten: true,
+        rakutenBookEnricher: (books) async => books,
+        progressiveRakutenFetcher: (endpoint, keyword, apiField, page, count) async {
+          expect(apiField, field.apiName);
+          return const RakutenKeywordSearchBatch(books: [], hasMore: false);
+        },
+        fieldFetcher: (actual, term, provider, start, count) async {
+          expect(actual, field);
+          if (term != query || provider != NdlApi.national) return empty;
+          return NdlSearchBatch(
+            books: [candidate(1,
+              title: target == BookSearchTarget.title ? query : '羅生門',
+              author: target == BookSearchTarget.author ? '芥川龍之介' : '著者',
+            )],
+            rawCount: 1, hasMore: false,
+          );
+        },
+      );
+      final result = await repo.createProgressiveSearch(query, target: target).loadNext(
+        isCancelled: () => false, onBooks: (_) {},
+      );
+      expect(result.books.length, 1);
+      expect(result.hasMore, isFalse);
+      expect(result.temporarilyUnavailable, isFalse);
+    }
+  });
+
+
   test('explicit target only matches the selected metadata field', () {
     final titleOnly = candidate(1, title: '村上春樹を読む');
     final authorOnly = candidate(2, title: 'ノルウェイの森', author: '村上春樹');

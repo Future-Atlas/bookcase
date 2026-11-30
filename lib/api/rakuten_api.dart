@@ -90,6 +90,34 @@ class RakutenApi {
     return variants.where((value) => value.isNotEmpty).toList();
   }
 
+  /// Additional spellings for a kana-only title or author query.
+  /// Keep the original first, including whitespace, middle dots and long
+  /// vowel marks. Never turn mixed kanji/kana text such as 蜘蛛の糸 into 蜘蛛ノ糸.
+  /// This is generic script conversion, not a work-specific alias dictionary.
+  static List<String> buildKanaSearchKeywordVariants(String keyword) {
+    final original = keyword.trim();
+    if (original.isEmpty) return const [];
+    final variants = <String>{original};
+    final hiraganaOnly = RegExp(r'^[ぁ-ゖゝゞー・･\s\u3000]+$').hasMatch(original);
+    final katakanaOnly = RegExp(r'^[ァ-ヶヽヾー・･\s\u3000]+$').hasMatch(original);
+    if (hiraganaOnly || katakanaOnly) {
+      variants.add(String.fromCharCodes(original.runes.map((codePoint) {
+        if (hiraganaOnly &&
+            ((codePoint >= 0x3041 && codePoint <= 0x3096) ||
+                codePoint == 0x309D || codePoint == 0x309E)) {
+          return codePoint + 0x60;
+        }
+        if (katakanaOnly &&
+            ((codePoint >= 0x30A1 && codePoint <= 0x30F6) ||
+                codePoint == 0x30FD || codePoint == 0x30FE)) {
+          return codePoint - 0x60;
+        }
+        return codePoint;
+      })));
+    }
+    return variants.toList(growable: false);
+  }
+
   /// The total-search endpoint already searches title, author and publisher.
   /// Only add a generic hiragana-to-katakana spelling for all-hiragana input;
   /// mixed Japanese such as `蜘蛛の` must not be changed to the unnatural
