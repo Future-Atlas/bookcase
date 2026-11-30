@@ -25,6 +25,46 @@ Book _book({
 }
 
 void main() {
+  test('weak broad matches are supplemented with precise author/title queries', () async {
+    final calls = <String>[];
+    final result = await RakutenApi.searchByKeywordPage(
+      keyword: '村上春樹',
+      searchFields: const ['author', 'title', 'publisherName'],
+      totalSearch: (term, page, count) async => RakutenKeywordSearchBatch(
+        books: [_book(id: 'related', title: '村上春樹を読む',
+          author: '別の著者', publisher: '出版社')],
+        hasMore: false,
+      ),
+      fieldSearch: (field, term, page, count) async {
+        calls.add(field);
+        return field == 'author'
+            ? [_book(id: 'exact-author', title: 'ノルウェイの森',
+                author: '村上春樹', publisher: '講談社')]
+            : [];
+      },
+    );
+    expect(calls, containsAll(['author', 'title']));
+    expect(result.books.map((book) => book.id), containsAll(['related', 'exact-author']));
+    expect(BookRepository.rankSearchResults(result.books, '村上春樹').first.id,
+        'exact-author');
+  });
+
+  test('an exact title in broad results avoids redundant field requests', () async {
+    final exact = _book(id: 'exact-title', title: '三体', author: '劉慈欣',
+        publisher: '早川書房');
+    final result = await RakutenApi.searchByKeywordPage(
+      keyword: '三体',
+      searchFields: const ['author', 'title', 'publisherName'],
+      totalSearch: (_, __, ___) async => RakutenKeywordSearchBatch(
+        books: [exact], hasMore: false,
+      ),
+      fieldSearch: (_, __, ___, ____) async {
+        fail('A good broad match should require no further calls');
+      },
+    );
+    expect(result.books, [exact]);
+  });
+
 
   test('4/3/3 means display allocation, not an upstream fetch limit', () async {
     final limits = <String, int>{};
