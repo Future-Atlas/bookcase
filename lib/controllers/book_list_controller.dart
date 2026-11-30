@@ -34,7 +34,7 @@ class BookListController extends ChangeNotifier {
   List<Book> searchResults = [];
   List<UserProfile> userSearchResults = [];
   bool userSearchMode = false;
-  BookSearchTarget bookSearchTarget = BookSearchTarget.all;
+  BookSearchTarget bookSearchTarget = BookSearchTarget.title;
   final Set<String> _searchResultIds = <String>{};
 
   List<Book> get visibleSearchResults => searchResults;
