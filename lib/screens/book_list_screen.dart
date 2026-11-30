@@ -9,6 +9,7 @@ import '../widgets/book_card.dart';
 import '../widgets/book_cover_image.dart';
 import '../config/feature_flags.dart';
 import '../widgets/book_search_results.dart';
+import '../widgets/book_search_target_button.dart';
 import '../widgets/catalog_credit.dart';
 import '../models/profile_page_color.dart';
 import '../api/book_catalog_lookup.dart';
@@ -1133,6 +1134,19 @@ class _BookListScreenState extends State<BookListScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                if (!_controller.userSearchMode)
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: BookSearchTargetButton(
+                          target: _controller.bookSearchTarget,
+                          onChanged: _controller.setBookSearchTarget,
+                        ),
+                      ),
+                    ),
+                  ),
                 const Text(
                   'ユーザー検索',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
@@ -1154,7 +1168,7 @@ class _BookListScreenState extends State<BookListScreen> {
               decoration: InputDecoration(
                 hintText: _controller.userSearchMode
                     ? 'ユーザー名・ユーザーIDで検索'
-                    : '本を検索（作品名、著者、出版社）',
+                    : _controller.bookSearchTarget.hint,
                 hintStyle: TextStyle(color: Colors.grey[400]),
                 prefixIcon: Icon(
                   _controller.userSearchMode

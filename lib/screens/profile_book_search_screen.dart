@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../models/book.dart';
 import '../widgets/book_cover_image.dart';
+import '../widgets/book_search_target_button.dart';
 import '../repositories/book_repository.dart';
 import '../services/supabase_service.dart';
 import '../widgets/post_composer_dialog.dart';
@@ -25,6 +26,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _lastInput = '';
   bool _wasComposing = false;
+  BookSearchTarget _searchTarget = BookSearchTarget.all;
   List<Book> _results = [];
   bool _isSearching = false;
   bool _hasSearched = false;
@@ -87,6 +89,26 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     unawaited(_search(query));
   }
 
+  void _setSearchTarget(BookSearchTarget target) {
+    if (_searchTarget == target) return;
+    setState(() => _searchTarget = target);
+    _searchGeneration++;
+    final query = _searchController.text.trim();
+    if (query.isEmpty || _wasComposing) {
+      setState(() {
+        _activeSearch = null;
+        _results = [];
+        _hasMore = false;
+        _isSearching = false;
+        _isLoadingMore = false;
+        _searchUnavailable = false;
+        _hasSearched = false;
+      });
+      return;
+    }
+    unawaited(_search(query));
+  }
+
   Future<void> _search(String query) async {
     final generation = ++_searchGeneration;
     setState(() {
@@ -103,7 +125,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       final allowAdultContent = await service.canViewAdultContent();
       if (!mounted || generation != _searchGeneration) return;
       final repository = BookRepository(allowAdultContent: allowAdultContent);
-      final session = repository.createProgressiveSearch(query);
+      final session = repository.createProgressiveSearch(
+        query, target: _searchTarget,
+      );
       _activeSearch = session;
       final batch = await session.loadNext(
         count: 10,
@@ -245,9 +269,15 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                 },
                 style: const TextStyle(color: Colors.black87),
                 decoration: InputDecoration(
-                  hintText: '本の名前・著者名を入力',
+                  hintText: _searchTarget.hint,
                   hintStyle: const TextStyle(color: Colors.black45),
-                  prefixIcon: const Icon(Icons.search, color: Colors.black54),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: BookSearchTargetButton(
+                      target: _searchTarget,
+                      onChanged: _setSearchTarget,
+                    ),
+                  ),
                   suffixIcon: _searchController.text.isEmpty
                       ? null
                       : IconButton(
