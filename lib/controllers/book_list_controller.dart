@@ -15,6 +15,7 @@ class BookListController extends ChangeNotifier {
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
   Timer? _searchDebounce;
+  bool _searchWasComposing = false;
   bool isLoading = true;
   bool isLoadingRecommended = true;
   bool isLoadingJapanese = true;
@@ -147,15 +148,21 @@ class BookListController extends ChangeNotifier {
   }
 
   void _onSearchChanged() {
+    final value = searchController.value;
+    final query = value.text.trim();
+    final composing = isComposingSearchInput(value);
+    // Selection/caret changes also notify TextEditingController listeners.
+    // Only a changed query or an IME composition transition starts a search.
+    if (query == searchQuery && composing == _searchWasComposing) return;
+    _searchWasComposing = composing;
     _searchGeneration++;
     _searchDebounce?.cancel();
-    final value = searchController.value;
-    searchQuery = value.text.trim();
+    searchQuery = query;
 
     // Japanese IMEs notify listeners while the user is still converting text.
     // Searching those transient values wastes the shared catalogue quota and
     // can make the final, committed query appear to return no results.
-    if (isComposingSearchInput(value)) {
+    if (composing) {
       isSearching = false;
       searchTemporarilyUnavailable = false;
       notifyListeners();
@@ -178,13 +185,26 @@ class BookListController extends ChangeNotifier {
     isSearching = true;
     notifyListeners();
 
-    _searchDebounce = Timer(const Duration(milliseconds: 750), () {
-      if (userSearchMode) {
-        _searchUsers();
-      } else {
-        _searchBooks(reset: true);
-      }
-    });
+    _searchDebounce = Timer(const Duration(milliseconds: 400), _runSearch);
+  }
+
+  void _runSearch() {
+    _searchDebounce = null;
+    if (_disposed || isComposingSearchInput(searchController.value)) return;
+    if (userSearchMode) {
+      unawaited(_searchUsers());
+    } else {
+      unawaited(_searchBooks(reset: true));
+    }
+  }
+
+  // The keyboard search/Enter action should not wait for the debounce.
+  // A completed or already-running query is not submitted a second time.
+  void submitSearch() {
+    if (_searchDebounce?.isActive != true) return;
+    if (isComposingSearchInput(searchController.value)) return;
+    _searchDebounce!.cancel();
+    _runSearch();
   }
 
   @visibleForTesting
@@ -205,19 +225,14 @@ class BookListController extends ChangeNotifier {
     _searchResultIds.clear();
     searchQuery = searchController.text.trim();
     notifyListeners();
-    if (searchQuery.isEmpty) return;
+    if (searchQuery.isEmpty || isComposingSearchInput(searchController.value)) return;
     isSearching = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
-      if (userSearchMode) {
-        _searchUsers();
-      } else {
-        _searchBooks(reset: true);
-      }
-    });
+    _searchDebounce = Timer(const Duration(milliseconds: 200), _runSearch);
   }
 
   Future<void> _searchUsers() async {
+    final generation = _searchGeneration;
     final query = searchQuery.trim();
     if (query.isEmpty || !userSearchMode) {
       isSearching = false;
@@ -229,10 +244,12 @@ class BookListController extends ChangeNotifier {
     notifyListeners();
     try {
       final results = await SupabaseService().searchProfiles(query);
-      if (!userSearchMode || query != searchQuery.trim()) return;
+      if (generation != _searchGeneration ||
+          !userSearchMode || query != searchQuery.trim()) return;
       userSearchResults = results;
     } finally {
-      if (userSearchMode && query == searchQuery.trim()) {
+      if (generation == _searchGeneration &&
+          userSearchMode && query == searchQuery.trim()) {
         isSearching = false;
         notifyListeners();
       }
@@ -378,7 +395,8 @@ class BookListController extends ChangeNotifier {
     isLoadingWestern = true;
     isLoadingPopular = true;
     isLoadingFeatured = true;
-    isLoadingTimeline = true;
+    // The book discovery page no longer fetches the review timeline.
+    isLoadingTimeline = false;
     notifyListeners();
 
     // Keep previously fetched Home cards visible during subsequent refreshes.
@@ -538,7 +556,6 @@ class BookListController extends ChangeNotifier {
       loadRecommended(),
       loadLanguages(),
       loadPopular(),
-      _loadTimeline(),
     ]);
     isLoading = false;
     notifyListeners();

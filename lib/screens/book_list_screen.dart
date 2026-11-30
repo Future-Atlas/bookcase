@@ -1051,7 +1051,6 @@ class _BookListScreenState extends State<BookListScreen> {
                                             ),
                                       ),
                                     ),
-                                    _buildTimeline(),
                                   ],
                                 ],
                                 _buildFooter(),
@@ -1150,6 +1149,7 @@ class _BookListScreenState extends State<BookListScreen> {
             child: TextField(
               controller: _controller.searchController,
               textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _controller.submitSearch(),
               decoration: InputDecoration(
                 hintText: _controller.userSearchMode
                     ? 'ユーザー名・ユーザーIDで検索'

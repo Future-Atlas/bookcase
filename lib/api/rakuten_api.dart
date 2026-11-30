@@ -112,6 +112,43 @@ class RakutenApi {
     return variants.toList(growable: false);
   }
 
+  // Compare the actual metadata rather than treating any broad hit as useful.
+  // In particular, a book mentioning an author in its title is not a good
+  // substitute for books by that author.
+  static String _matchKey(String value) {
+    final folded = String.fromCharCodes(value.runes.map((code) {
+      if (code >= 0xFF01 && code <= 0xFF5E) return code - 0xFEE0;
+      if (code >= 0x30A1 && code <= 0x30F6) return code - 0x60;
+      return code;
+    }));
+    return folded.toLowerCase().replaceAll(RegExp(r'[\s\u3000・･‐‑–—―_-]+'), '');
+  }
+
+  static bool _hasUsefulMatch(
+    Iterable<Book> books, String keyword, List<String>? searchFields,
+  ) {
+    final query = _matchKey(keyword);
+    if (query.isEmpty) return false;
+    final fields = (searchFields ?? const <String>[])
+        .where((field) => const {'title', 'author', 'publisherName'}.contains(field))
+        .toList(growable: false);
+    final preferred = fields.isEmpty ? null : fields.first;
+    for (final book in books) {
+      final values = <String, String>{
+        'title': _matchKey(book.title),
+        'author': _matchKey(book.author),
+        'publisherName': _matchKey(book.publisher),
+      };
+      if (values.values.any((value) => value == query)) return true;
+      if (preferred == null) {
+        if (values.values.any((value) => value.contains(query))) return true;
+      } else if (values[preferred]!.contains(query)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // A 429 is a *shared application-ID quota* event, not an invitation to
   // retry independently from every browser tab. Return fallback data promptly
   // and temporarily suppress further requests from this client instance.
@@ -202,6 +239,7 @@ class RakutenApi {
     int page = 1,
     int count = 10,
     bool keywordSearch = false,
+    bool foreignKeywordSearch = false,
     String? sort,
     String? searchField,
     bool throwOnSearchFailure = false,
@@ -226,7 +264,8 @@ class RakutenApi {
       final field = allowedFields.contains(searchField)
           ? searchField!
           : 'title';
-      queryParameters['booksGenreId'] = '001';
+      if (foreignKeywordSearch) endpoint = 'foreign';
+      queryParameters['booksGenreId'] = foreignKeywordSearch ? '005' : '001';
       queryParameters[field] = selectedGenre.trim();
       queryParameters['sort'] = sort ?? 'reviewCount';
       queryParameters['outOfStockFlag'] = '1';
@@ -439,19 +478,23 @@ class RakutenApi {
       int count,
     )?
     totalSearch,
+    Future<List<Book>> Function(
+      String field, String term, int page, int count, bool foreign,
+    )? specificFieldSearch,
   }) async {
-    // Unit-test injection retains the legacy field-specific behaviour. Real
-    // traffic uses BooksTotal first so a single request can match title,
-    // author and publisher without exhausting the shared Rakuten quota.
-    if (fieldSearch == null) {
+    // Field-only injection retains the existing isolated field tests.
+    // Real traffic starts with BooksTotal, but a weak or empty broad result
+    // must not suppress the title/author-specific search.
+    final legacyFieldOnly = fieldSearch != null && totalSearch == null;
+    final merged = <String, Book>{};
+    var succeeded = false;
+    var potentiallyMore = false;
+    Object? failure;
+    if (!legacyFieldOnly) {
       final broadTerms = buildBroadSearchKeywordVariants(keyword);
       if (broadTerms.isEmpty) {
         return const RakutenKeywordSearchBatch(books: [], hasMore: false);
       }
-      final merged = <String, Book>{};
-      var succeeded = false;
-      var potentiallyMore = false;
-      Object? failure;
       for (final term in broadTerms) {
         try {
           final batch = totalSearch != null
@@ -471,7 +514,8 @@ class RakutenApi {
           break;
         }
       }
-      if (merged.isNotEmpty || failure != null) {
+      if (failure != null ||
+          _hasUsefulMatch(merged.values, keyword, searchFields)) {
         if (!succeeded && failure != null) throw failure;
         return RakutenKeywordSearchBatch(
           books: merged.values.toList(growable: false),
@@ -479,8 +523,9 @@ class RakutenApi {
           temporarilyUnavailable: failure != null,
         );
       }
-      // A legitimate zero-hit result falls through to the narrow legacy
-      // fields. This preserves compatibility with unusual catalogue records.
+      // Preserve broad candidates, but supplement weak results with
+      // bounded, more precise queries. Do not mistake a nonempty page for a
+      // successful title or author match.
     }
 
     const allowedFields = {'title', 'author', 'publisherName'};
@@ -496,20 +541,22 @@ class RakutenApi {
       return const RakutenKeywordSearchBatch(books: [], hasMore: false);
     }
 
-    final merged = <String, Book>{};
     var requests = 0;
-    var succeeded = false;
-    var potentiallyMore = false;
-    Object? failure;
+    final foreignFirst = !legacyFieldOnly &&
+        RegExp(r'[a-zA-Z]').hasMatch(keyword) &&
+        !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(keyword);
 
-    Future<bool> queryField(String field, String term) async {
+    Future<bool> queryField(String field, String term, {bool foreign = false}) async {
       if (requests >= 5) return false;
       requests++;
       try {
-        final books = fieldSearch != null
+        final books = specificFieldSearch != null
+            ? await specificFieldSearch(field, term, page, count, foreign)
+            : fieldSearch != null
             ? await fieldSearch(field, term, page, count)
             : await searchBySelectedGenre(
                 selectedGenre: term,
+                foreignKeywordSearch: foreign,
                 page: page,
                 count: count,
                 keywordSearch: true,
@@ -531,21 +578,34 @@ class RakutenApi {
       }
     }
 
-    for (final field in fields) {
-      if (requests >= 5) break;
-      if (!await queryField(field, variants.first)) {
-        // A quota failure implies further requests from this browser are
-        // likely suppressed. Keep any successful field results.
-        break;
-      }
+    final attempts = <({String field, bool foreign})>[
+      if (foreignFirst)
+        for (final field in fields.take(2)) (field: field, foreign: true),
+      for (final field in fields) (field: field, foreign: false),
+    ];
+    // Reserve one slot for a spelling variant when available. The legacy
+    // injected path keeps its original five-call ceiling and field order.
+    final primaryBudget = !legacyFieldOnly && variants.length > 1 ? 4 : 5;
+    for (final attempt in attempts) {
+      if (requests >= primaryBudget) break;
+      if (!await queryField(
+        attempt.field, variants.first, foreign: attempt.foreign,
+      )) break;
+      if (!legacyFieldOnly && requests >= 2 && merged.length >= count &&
+          _hasUsefulMatch(merged.values, keyword, searchFields)) break;
     }
 
-    // Try at most two spelling variants only when insufficient candidates.
-    // Do not issue the full 3 fields x N variants Cartesian product.
-    if (failure == null && merged.length < count && variants.length > 1) {
+    // Try a compact/alternate spelling if still short or still weak.
+    if (failure == null && variants.length > 1 &&
+        (merged.length < count ||
+            (!legacyFieldOnly &&
+                !_hasUsefulMatch(merged.values, keyword, searchFields)))) {
       for (final alternate in variants.skip(1)) {
-        if (requests >= 5 || merged.length >= count) break;
-        if (!await queryField(fields.first, alternate)) break;
+        if (requests >= 5) break;
+        if (legacyFieldOnly && merged.length >= count) break;
+        if (!await queryField(fields.first, alternate, foreign: foreignFirst)) break;
+        if (!legacyFieldOnly && merged.length >= count &&
+            _hasUsefulMatch(merged.values, keyword, searchFields)) break;
       }
     }
 
