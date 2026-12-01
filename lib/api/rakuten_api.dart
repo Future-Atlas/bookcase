@@ -157,9 +157,10 @@ class RakutenApi {
   ) {
     final query = _matchKey(keyword);
     if (query.isEmpty) return false;
-    final preferred = (searchFields ?? const <String>[])
-        .where(const {'title', 'author', 'publisherName'}.contains)
-        .firstOrNull;
+    final fields = (searchFields ?? const <String>[])
+        .where((field) => const {'title', 'author', 'publisherName'}.contains(field))
+        .toList(growable: false);
+    final preferred = fields.isEmpty ? null : fields.first;
     for (final book in books) {
       final values = <String, String>{
         'title': _matchKey(book.title),
@@ -472,6 +473,9 @@ class RakutenApi {
       int count,
     )?
     totalSearch,
+    Future<List<Book>> Function(
+      String field, String term, int page, int count, bool foreign,
+    )? specificFieldSearch,
   }) async => (await searchByKeywordPage(
     keyword: keyword,
     page: page,
@@ -574,7 +578,9 @@ class RakutenApi {
       if (requests >= 5) return false;
       requests++;
       try {
-        final books = fieldSearch != null
+        final books = specificFieldSearch != null
+            ? await specificFieldSearch(field, term, page, count, foreign)
+            : fieldSearch != null
             ? await fieldSearch(field, term, page, count)
             : await searchBySelectedGenre(
                 selectedGenre: term,

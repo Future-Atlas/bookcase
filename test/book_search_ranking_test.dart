@@ -25,6 +25,28 @@ Book _book({
 }
 
 void main() {
+  test('weak English broad results trigger the foreign title/author endpoint', () async {
+    final calls = <String>[];
+    final result = await RakutenApi.searchByKeywordPage(
+      keyword: 'Andy Weir',
+      searchFields: const ['author', 'title', 'publisherName'],
+      totalSearch: (_, __, ___) async => RakutenKeywordSearchBatch(
+        books: [_book(id: 'related', title: 'Science fiction',
+          author: 'Other writer', publisher: 'Publisher')],
+        hasMore: false,
+      ),
+      specificFieldSearch: (field, term, page, count, foreign) async {
+        calls.add('$foreign:$field');
+        return foreign && field == 'author'
+            ? [_book(id: 'foreign', title: 'Project Hail Mary',
+                author: 'Andy Weir', publisher: 'Publisher')]
+            : [];
+      },
+    );
+    expect(calls.take(2), ['true:author', 'true:title']);
+    expect(result.books.map((book) => book.id), contains('foreign'));
+  });
+
   test('weak broad matches are supplemented with precise author/title queries', () async {
     final calls = <String>[];
     final result = await RakutenApi.searchByKeywordPage(
