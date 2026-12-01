@@ -68,6 +68,26 @@ class _BookListScreenState extends State<BookListScreen> {
   bool _isServiceIntroductionExpanded = false;
   bool _showBookSearchTargets = false;
 
+  void _hideBookSearchTargets() {
+    if (!mounted || !_showBookSearchTargets) return;
+    setState(() => _showBookSearchTargets = false);
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  bool _closeSearchTargetsOnBrowseScroll(ScrollNotification notification) {
+    if (_showBookSearchTargets &&
+        notification.metrics.axis == Axis.vertical &&
+        (notification is UserScrollNotification ||
+            (notification is ScrollStartNotification &&
+                notification.dragDetails != null))) {
+      // Scroll notifications arrive after layout; defer the state change.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _hideBookSearchTargets(),
+      );
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -900,16 +920,20 @@ class _BookListScreenState extends State<BookListScreen> {
           color: Theme.of(context).scaffoldBackgroundColor,
           child: Column(
             children: [
-              Padding(
-                key: const ValueKey('home-sticky-search'),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _buildSearchBar(),
+              TapRegion(
+                onTapOutside: (_) => _hideBookSearchTargets(),
+                child: Padding(
+                  key: const ValueKey('home-sticky-search'),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _buildSearchBar(),
+                ),
               ),
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: () => _controller.loadData(context),
                   color: const Color(0xFFD00303),
-                  child: Listener(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _closeSearchTargetsOnBrowseScroll,
                     child: SingleChildScrollView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       child: Column(
