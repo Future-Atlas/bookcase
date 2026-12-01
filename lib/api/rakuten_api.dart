@@ -473,9 +473,6 @@ class RakutenApi {
       int count,
     )?
     totalSearch,
-    Future<List<Book>> Function(
-      String field, String term, int page, int count, bool foreign,
-    )? specificFieldSearch,
   }) async => (await searchByKeywordPage(
     keyword: keyword,
     page: page,
@@ -509,6 +506,9 @@ class RakutenApi {
       int count,
     )?
     totalSearch,
+    Future<List<Book>> Function(
+      String field, String term, int page, int count, bool foreign,
+    )? specificFieldSearch,
   }) async {
     // Field-only injection retains the existing isolated field tests.
     // Real traffic starts with BooksTotal, but a weak or empty broad result
