@@ -14,7 +14,9 @@ import '../services/supabase_service.dart';
 class BookListController extends ChangeNotifier {
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
-  Timer? _searchDebounce;
+  Timer? _searchDebounce; // Only used for user/profile searches.
+  BookSearchSession? _bookSearchSession;
+  bool _searchWasComposing = false;
   bool isLoading = true;
   bool isLoadingRecommended = true;
   bool isLoadingJapanese = true;
@@ -32,6 +34,7 @@ class BookListController extends ChangeNotifier {
   List<Book> searchResults = [];
   List<UserProfile> userSearchResults = [];
   bool userSearchMode = false;
+  BookSearchTarget bookSearchTarget = BookSearchTarget.title;
   final Set<String> _searchResultIds = <String>{};
 
   List<Book> get visibleSearchResults => searchResults;
@@ -139,6 +142,7 @@ class BookListController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _searchGeneration++;
     _featuredLookupGeneration++;
     searchController.removeListener(_onSearchChanged);
     _searchDebounce?.cancel();
@@ -147,15 +151,26 @@ class BookListController extends ChangeNotifier {
   }
 
   void _onSearchChanged() {
+    final value = searchController.value;
+    final query = value.text.trim();
+    final composing = isComposingSearchInput(value);
+    // Selection/caret changes also notify TextEditingController listeners.
+    // Only a changed query or an IME composition transition starts a search.
+    if (query == searchQuery && composing == _searchWasComposing) return;
+    _searchWasComposing = composing;
     _searchGeneration++;
     _searchDebounce?.cancel();
-    final value = searchController.value;
-    searchQuery = value.text.trim();
+    searchQuery = query;
 
     // Japanese IMEs notify listeners while the user is still converting text.
     // Searching those transient values wastes the shared catalogue quota and
     // can make the final, committed query appear to return no results.
-    if (isComposingSearchInput(value)) {
+    if (composing) {
+      _bookSearchSession = null;
+      searchResults = [];
+      userSearchResults = [];
+      _searchResultIds.clear();
+      hasMoreSearch = false;
       isSearching = false;
       searchTemporarilyUnavailable = false;
       notifyListeners();
@@ -163,6 +178,7 @@ class BookListController extends ChangeNotifier {
     }
 
     if (searchQuery.isEmpty) {
+      _bookSearchSession = null;
       searchTemporarilyUnavailable = false;
       isSearching = false;
       hasMoreSearch = true;
@@ -178,23 +194,71 @@ class BookListController extends ChangeNotifier {
     isSearching = true;
     notifyListeners();
 
-    _searchDebounce = Timer(const Duration(milliseconds: 750), () {
-      if (userSearchMode) {
-        _searchUsers();
-      } else {
-        _searchBooks(reset: true);
+    if (userSearchMode) {
+      _searchDebounce = Timer(const Duration(milliseconds: 400), _runSearch);
+    } else {
+      _runSearch();
+    }
+  }
+
+  void _runSearch() {
+    _searchDebounce = null;
+    if (_disposed || isComposingSearchInput(searchController.value)) return;
+    if (userSearchMode) {
+      unawaited(_searchUsers());
+    } else {
+      unawaited(_searchBooks(reset: true));
+    }
+  }
+
+  // Book input already starts immediately. Enter may retry a failed search;
+  // profile searches still submit their pending debounce without duplication.
+  void submitSearch() {
+    if (isComposingSearchInput(searchController.value)) return;
+    if (!userSearchMode) {
+      if (searchTemporarilyUnavailable && !isSearching) {
+        unawaited(retrySearchBooks());
       }
-    });
+      return;
+    }
+    if (_searchDebounce?.isActive != true) return;
+    _searchDebounce!.cancel();
+    _runSearch();
   }
 
   @visibleForTesting
   static bool isComposingSearchInput(TextEditingValue value) =>
       value.composing.isValid && !value.composing.isCollapsed;
 
+  void setBookSearchTarget(BookSearchTarget target) {
+    if (bookSearchTarget == target) return;
+    bookSearchTarget = target;
+    if (userSearchMode) {
+      notifyListeners();
+      return;
+    }
+    // A target change starts a fresh search even for the same text.
+    _searchGeneration++;
+    _searchDebounce?.cancel();
+    _bookSearchSession = null;
+    searchResults = [];
+    _searchResultIds.clear();
+    searchPage = 1;
+    searchTemporarilyUnavailable = false;
+    hasMoreSearch = false;
+    isSearching = false;
+    if (searchQuery.isEmpty || isComposingSearchInput(searchController.value)) {
+      notifyListeners();
+      return;
+    }
+    _runSearch();
+  }
+
   void setUserSearchMode(bool enabled) {
     if (userSearchMode == enabled) return;
     _searchGeneration++;
     userSearchMode = enabled;
+    _bookSearchSession = null;
     _searchDebounce?.cancel();
     isSearching = false;
     hasMoreSearch = true;
@@ -205,19 +269,18 @@ class BookListController extends ChangeNotifier {
     _searchResultIds.clear();
     searchQuery = searchController.text.trim();
     notifyListeners();
-    if (searchQuery.isEmpty) return;
+    if (searchQuery.isEmpty || isComposingSearchInput(searchController.value)) return;
     isSearching = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
-      if (userSearchMode) {
-        _searchUsers();
-      } else {
-        _searchBooks(reset: true);
-      }
-    });
+    if (userSearchMode) {
+      _searchDebounce = Timer(const Duration(milliseconds: 200), _runSearch);
+    } else {
+      _runSearch();
+    }
   }
 
   Future<void> _searchUsers() async {
+    final generation = _searchGeneration;
     final query = searchQuery.trim();
     if (query.isEmpty || !userSearchMode) {
       isSearching = false;
@@ -229,10 +292,12 @@ class BookListController extends ChangeNotifier {
     notifyListeners();
     try {
       final results = await SupabaseService().searchProfiles(query);
-      if (!userSearchMode || query != searchQuery.trim()) return;
+      if (generation != _searchGeneration ||
+          !userSearchMode || query != searchQuery.trim()) return;
       userSearchResults = results;
     } finally {
-      if (userSearchMode && query == searchQuery.trim()) {
+      if (generation == _searchGeneration &&
+          userSearchMode && query == searchQuery.trim()) {
         isSearching = false;
         notifyListeners();
       }
@@ -242,13 +307,17 @@ class BookListController extends ChangeNotifier {
   Future<void> _searchBooks({required bool reset}) async {
     final generation = _searchGeneration;
     final query = searchQuery.trim();
-    if (query.isEmpty || userSearchMode) {
+    if (query.isEmpty || userSearchMode ||
+        isComposingSearchInput(searchController.value)) {
       isSearching = false;
       notifyListeners();
       return;
     }
 
     if (reset) {
+      _bookSearchSession = _repository.createProgressiveSearch(
+        query, target: bookSearchTarget,
+      );
       hasMoreSearch = true;
       searchTemporarilyUnavailable = false;
       searchPage = 1;
@@ -263,10 +332,20 @@ class BookListController extends ChangeNotifier {
 
     try {
       final requestedPage = searchPage;
-      final batch = await _repository.searchBooksPage(
-        query,
-        page: requestedPage,
+      final session = _bookSearchSession;
+      if (session == null) return;
+      bool cancelled() => _disposed || generation != _searchGeneration ||
+          userSearchMode || query != searchQuery.trim();
+      final batch = await session.loadNext(
         count: 10,
+        isCancelled: cancelled,
+        onBooks: (books) {
+          if (cancelled()) return;
+          for (final book in books) {
+            if (_searchResultIds.add(book.id)) searchResults.add(book);
+          }
+          notifyListeners();
+        },
       );
 
       // 入力中に別の検索が始まった場合は、古い結果を画面へ反映しない。
@@ -280,12 +359,7 @@ class BookListController extends ChangeNotifier {
       }
       searchTemporarilyUnavailable = false;
 
-      for (final book in batch.books) {
-        if (_searchResultIds.add(book.id)) {
-          searchResults.add(book);
-        }
-      }
-
+      // All books were already appended as their safe groups arrived.
       searchPage = requestedPage + 1;
       hasMoreSearch = batch.hasMore;
     } catch (_) {
@@ -304,14 +378,16 @@ class BookListController extends ChangeNotifier {
   }
 
   Future<void> retrySearchBooks() async {
-    if (searchQuery.isEmpty || userSearchMode || isSearching) return;
+    if (searchQuery.isEmpty || userSearchMode || isSearching ||
+        isComposingSearchInput(searchController.value)) return;
     // A failed load-more should NOT throw away the already displayed books.
-    await _searchBooks(reset: searchResults.isEmpty);
+    await _searchBooks(reset: _bookSearchSession == null);
   }
 
   Future<void> loadMoreSearchResults() async {
-    if (userSearchMode || searchQuery.isEmpty || isSearching) return;
-    if (!hasMoreSearch) return;
+    if (userSearchMode || searchQuery.isEmpty || isSearching ||
+        isComposingSearchInput(searchController.value)) return;
+    if (!hasMoreSearch || _bookSearchSession == null) return;
     await _searchBooks(reset: false);
   }
 
@@ -394,6 +470,14 @@ class BookListController extends ChangeNotifier {
     if (accessChanged) {
       // Never retain adult-visible cards when view permissions change.
       _catalogRepository = BookRepository(allowAdultContent: canViewAdult);
+      // Discard a search created under the previous visibility permissions.
+      if (!userSearchMode && searchQuery.isNotEmpty) {
+        _searchGeneration++;
+        _bookSearchSession = null;
+        searchResults = [];
+        _searchResultIds.clear();
+        if (!isComposingSearchInput(searchController.value)) _runSearch();
+      }
       recommendedPage = japanesePage = westernPage = popularPage = 1;
       hasMoreRecommended = hasMoreJapanese = hasMoreWestern = hasMorePopular = true;
       _recommendedPageCache.clear();
