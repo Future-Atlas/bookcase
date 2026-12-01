@@ -66,6 +66,7 @@ class _BookListScreenState extends State<BookListScreen> {
   final GlobalKey<_PagedBookScrollerState> _westernScrollerKey = GlobalKey();
   String? _openingBookId;
   bool _isServiceIntroductionExpanded = false;
+  bool _showBookSearchTargets = false;
 
   @override
   void initState() {
@@ -183,6 +184,7 @@ class _BookListScreenState extends State<BookListScreen> {
   Future<void> _setUserSearchMode(bool enabled) async {
     if (enabled && !await _ensureAuthenticated()) return;
     if (!mounted) return;
+    if (enabled) setState(() => _showBookSearchTargets = false);
     _controller.setUserSearchMode(enabled);
   }
 
@@ -1129,85 +1131,59 @@ class _BookListScreenState extends State<BookListScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final userToggle = Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Flexible(
-                      child: Text(
-                        'ユーザー検索',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    Switch(
-                      value: _controller.userSearchMode,
-                      onChanged: _setUserSearchMode,
-                    ),
-                  ],
-                );
-                if (_controller.userSearchMode) {
-                  return Align(alignment: Alignment.centerRight, child: userToggle);
-                }
-                final targets = BookSearchTargetButton(
-                  target: _controller.bookSearchTarget,
-                  onChanged: _controller.setBookSearchTarget,
-                );
-                // Keep all three labels legible on narrow screens instead of
-                // squeezing them beside the user-search switch.
-                final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
-                if (constraints.maxWidth >= 240 + 80 * textScale + 78) {
-                  return Row(
-                    children: [
-                      targets,
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Align(alignment: Alignment.centerRight, child: userToggle),
-                      ),
-                    ],
-                  );
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Align(alignment: Alignment.centerRight, child: userToggle),
-                    targets,
-                  ],
-                );
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          TextField(
-            controller: _controller.searchController,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _controller.submitSearch(),
-            decoration: InputDecoration(
-              hintText: _controller.userSearchMode
-                  ? 'ユーザー名・ユーザーIDで検索'
-                  : _controller.bookSearchTarget.hint,
-              hintStyle: TextStyle(color: Colors.grey[400]),
-              prefixIcon: Icon(
-                _controller.userSearchMode
-                    ? Icons.person_search
-                    : Icons.search,
-                color: const Color(0xFFD00303),
-              ),
-              suffixIcon: _controller.searchQuery.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: _controller.searchController.clear,
-                    )
-                  : null,
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 14,
+          if (_showBookSearchTargets && !_controller.userSearchMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+              child: BookSearchTargetButton(
+                target: _controller.bookSearchTarget,
+                onChanged: _controller.setBookSearchTarget,
               ),
             ),
-          ),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _controller.searchController,
+                textInputAction: TextInputAction.search,
+                onTap: () {
+                  if (!_controller.userSearchMode && !_showBookSearchTargets) {
+                    setState(() => _showBookSearchTargets = true);
+                  }
+                },
+                onSubmitted: (_) => _controller.submitSearch(),
+                decoration: InputDecoration(
+                  hintText: _controller.userSearchMode
+                      ? 'ユーザー名・ユーザーIDで検索'
+                      : _controller.bookSearchTarget.hint,
+                  hintStyle: TextStyle(color: Colors.grey[400]),
+                  prefixIcon: Icon(
+                    _controller.userSearchMode
+                        ? Icons.person_search
+                        : Icons.search,
+                    color: const Color(0xFFD00303),
+                  ),
+                  suffixIcon: _controller.searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: _controller.searchController.clear,
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                ),
+              ),
+            ),
+            const Text(
+              'ユーザー検索',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            Switch(
+              value: _controller.userSearchMode,
+              onChanged: _setUserSearchMode,
+            ),
+          ]),
         ],
       ),
     );
