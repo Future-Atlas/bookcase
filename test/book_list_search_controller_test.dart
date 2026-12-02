@@ -37,7 +37,6 @@ void main() {
     () async {
       final first = Completer<RakutenKeywordSearchBatch>();
       final calls = <String>[];
-      final errors = <Object>[];
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
@@ -54,10 +53,7 @@ void main() {
         fieldFetcher: (_, __, ___, ____, _____) async =>
             const NdlSearchBatch(books: [], rawCount: 0, hasMore: false),
       );
-      final controller = BookListController(
-        repository: repository,
-        onSearchError: errors.add,
-      );
+      final controller = BookListController(repository: repository);
       controller.searchController.text = '鬼';
       controller.searchController.text = '鬼滅';
       controller.searchController.text = '鬼滅の刃';
@@ -83,7 +79,7 @@ void main() {
         controller.searchResults.length,
         10,
         reason:
-            'calls=$calls errors=$errors query=${controller.searchQuery} '
+            'calls=$calls query=${controller.searchQuery} '
             'page=${controller.searchPage} more=${controller.hasMoreSearch} '
             'unavailable=${controller.searchTemporarilyUnavailable}',
       );
@@ -116,7 +112,6 @@ void main() {
     'known cover survives an image-less response for the same ISBN',
     () async {
       var request = 0;
-      final errors = <Object>[];
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
@@ -139,10 +134,7 @@ void main() {
         fieldFetcher: (_, __, ___, ____, _____) async =>
             const NdlSearchBatch(books: [], rawCount: 0, hasMore: false),
       );
-      final controller = BookListController(
-        repository: repository,
-        onSearchError: errors.add,
-      );
+      final controller = BookListController(repository: repository);
       controller.setBookSearchTarget(BookSearchTarget.author);
       controller.searchController.text = '若林';
       await waitForSearch(controller);
@@ -150,7 +142,7 @@ void main() {
         controller.searchResults.length,
         1,
         reason:
-            'first author search requests=$request errors=$errors '
+            'first author search requests=$request '
             'more=${controller.hasMoreSearch} '
             'unavailable=${controller.searchTemporarilyUnavailable}',
       );
