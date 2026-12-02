@@ -397,7 +397,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                   width: 72,
                   height: 104,
                   color: Colors.grey[300],
-                  child: BookCoverImage(book: book),
+                  child: BookCoverImage(book: book, rakutenSearchOnly: true),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -424,7 +424,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                           fontSize: 12,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 4),
+                      const Text('書誌情報：国立国会図書館サーチ', style: TextStyle(fontSize: 10, color: Colors.black54)),
+                      const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [

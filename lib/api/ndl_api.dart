@@ -28,6 +28,7 @@ class NdlApi {
   static const national = 'iss-ndl-opac-national';
   static const inProcess = 'iss-ndl-opac-inprocess';
   static const holdings = 'iss-ndl-opac';
+  static const interactiveCatalog = '$holdings $inProcess';
   static const foreignBibliography = 'ndl-boj';
 
   static Uri searchUri({

@@ -975,13 +975,11 @@ class BookSearchSession {
       for (final term in kanaTerms)
         ...RakutenApi.buildSearchKeywordVariants(term),
     };
-    // Holdings includes the national bibliography and foreign holdings.
-    // Do not repeat the overlapping national bibliography query.
-    for (final provider in [NdlApi.holdings, NdlApi.inProcess]) {
-      for (final term in variants) {
-        for (final field in fields) {
-          _sources.add(_ProgressiveSource(field, term, provider));
-        }
+    // One OR query covers both completed holdings (including national
+    // and foreign books) and in-process records. No overlapping providers.
+    for (final term in variants) {
+      for (final field in fields) {
+        _sources.add(_ProgressiveSource(field, term, NdlApi.interactiveCatalog));
       }
     }
   }

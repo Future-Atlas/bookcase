@@ -44,6 +44,23 @@ test('NDL interactive search accepts a 500-record window but rejects 501', async
   assert.equal(overflow.statusCode, 400);
 });
 
+test('NDL allows the explicit combined holdings/in-process OR query, not arbitrary provider combinations', async () => {
+  let url;
+  const handler = ndl.createHandler({request: async value => {
+    url = new URL(value);
+    return {ok:true,text:async()=>'<rss><channel/></rss>'};
+  }});
+  const accepted = recorder();
+  await handler({method:'GET',query:{title:'文学',cnt:'500',idx:'1',
+    dpid:'iss-ndl-opac iss-ndl-opac-inprocess'}},accepted);
+  assert.equal(accepted.statusCode, 200);
+  assert.equal(url.searchParams.get('dpid'), 'iss-ndl-opac iss-ndl-opac-inprocess');
+  const denied = recorder();
+  await handler({method:'GET',query:{title:'文学',cnt:'500',
+    dpid:'iss-ndl-opac jpro'}},denied);
+  assert.equal(denied.statusCode, 400);
+});
+
 test('NDL proxy allows NDL-owned foreign-book catalog records',async()=>{
   const handler = ndl.createHandler({request:async url => ({
     ok:true,text:async()=>'<rss><channel></channel></rss>'

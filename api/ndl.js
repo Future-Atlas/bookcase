@@ -4,6 +4,9 @@ const NDL_URL = "https://ndlsearch.ndl.go.jp/api/opensearch";
 const PROVIDERS = new Set([
   "iss-ndl-opac", "iss-ndl-opac-national", "iss-ndl-opac-inprocess",
   "ndl-boj",
+  // OpenSearch defines a space-delimited dpid list as OR. Permit only
+  // this exact combination of NDL-owned, commercially reusable records.
+  "iss-ndl-opac iss-ndl-opac-inprocess",
 ]);
 const SEARCH_KEYS = ["any", "title", "creator", "publisher", "ndc", "from", "until", "isbn"];
 // Give slow NDL searches more time, but cap each attempt to protect Workers.
