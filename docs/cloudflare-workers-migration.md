@@ -78,7 +78,7 @@ GitHubの`staging`と`production` Environmentへ次を登録します。
 - `.github/workflows/deploy-cloudflare-production.yaml`: 手動本番デプロイ
 - `.github/workflows/deploy-cloudflare-staging.yaml`: `develop`へのpushで自動ステージングデプロイ（手動再実行も可能）
 
-`vercel.json`とVercelの2つのワークフローは、ステージング・本番それぞれの**手動フォールバック専用**として保持します。GitHub Actions経由のVercel自動デプロイは停止しますが、VercelのネイティブGit連携の自動デプロイは別途管理が必要です。
+`vercel.json`とVercelの2つのワークフローは、ステージング・本番それぞれの**手動フォールバック専用**として保持します。GitHub Actions経由のVercel自動デプロイは停止し、`vercel.json` の `git.deploymentEnabled: false` でGit連携による自動デプロイも全ブランチで無効にします。Vercel専用のビルドとスモークテストは通常運用では本番の手動フォールバック時のみ行い、共通APIテストは通常のCIにも残します。Git連携自体を解除してチェック表示を止める場合はVercel管理画面で別途対応します。
 
 ## Workers Freeでの静的配信最適化
 
