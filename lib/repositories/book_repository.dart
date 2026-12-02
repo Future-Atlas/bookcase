@@ -85,6 +85,7 @@ class BookRepository {
     this.rakutenKeywordPageFetcher,
     this.rakutenBookEnricher,
     this.progressiveRakutenFetcher,
+    this.progressiveSearchErrorObserver,
     bool? stagingRakuten,
   }) : _stagingRakuten = stagingRakuten ??
          const bool.fromEnvironment(
@@ -103,6 +104,7 @@ class BookRepository {
   final RakutenKeywordPageFetcher? rakutenKeywordPageFetcher;
   final RakutenBookEnricher? rakutenBookEnricher;
   final ProgressiveRakutenFetcher? progressiveRakutenFetcher;
+  final void Function(Object error)? progressiveSearchErrorObserver;
   final bool _stagingRakuten;
   final Map<String, _RakutenStagingCursor> _rakutenStagingCursors = {};
   _RakutenKeywordCursor? _rakutenKeywordCursor;
@@ -1154,7 +1156,8 @@ class BookSearchSession {
               _sources.addLast(source);
             }
           }
-        } catch (_) {
+        } catch (error) {
+          _repository.progressiveSearchErrorObserver?.call(error);
           failedProviders.add(source.family);
           _sources.addLast(source);
           continue;

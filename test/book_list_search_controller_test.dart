@@ -37,9 +37,11 @@ void main() {
     () async {
       final first = Completer<RakutenKeywordSearchBatch>();
       final calls = <String>[];
+      final errors = <Object>[];
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
+        progressiveSearchErrorObserver: errors.add,
         progressiveRakutenFetcher: (endpoint, keyword, field, page, count) {
           calls.add(keyword);
           if (keyword == '鬼') return first.future;
@@ -60,8 +62,14 @@ void main() {
       controller.searchController.text = '鬼滅の';
       expect(controller.searchQuery, '鬼滅の');
       expect(calls, ['鬼']);
-      expect(BookRepository.matchesSearchQuery(book('1', '鬼滅の刃 1'),
-          '鬼滅の', target: BookSearchTarget.title), isTrue);
+      expect(
+        BookRepository.matchesSearchQuery(
+          book('1', '鬼滅の刃 1'),
+          '鬼滅の',
+          target: BookSearchTarget.title,
+        ),
+        isTrue,
+      );
       expect(ContentSafetyService.isAdultBook(book('1', '鬼滅の刃 1')), isFalse);
 
       first.complete(
@@ -69,10 +77,14 @@ void main() {
       );
       await waitForSearch(controller);
       expect(calls, ['鬼', '鬼滅の']);
-      expect(controller.searchResults.length, 10,
-          reason: 'calls=$calls query=${controller.searchQuery} '
-              'page=${controller.searchPage} more=${controller.hasMoreSearch} '
-              'unavailable=${controller.searchTemporarilyUnavailable}');
+      expect(
+        controller.searchResults.length,
+        10,
+        reason:
+            'calls=$calls errors=$errors query=${controller.searchQuery} '
+            'page=${controller.searchPage} more=${controller.hasMoreSearch} '
+            'unavailable=${controller.searchTemporarilyUnavailable}',
+      );
       controller.dispose();
     },
   );
@@ -102,9 +114,11 @@ void main() {
     'known cover survives an image-less response for the same ISBN',
     () async {
       var request = 0;
+      final errors = <Object>[];
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
+        progressiveSearchErrorObserver: errors.add,
         progressiveRakutenFetcher: (_, __, ___, ____, _____) async {
           request++;
           return RakutenKeywordSearchBatch(
@@ -128,10 +142,14 @@ void main() {
       controller.setBookSearchTarget(BookSearchTarget.author);
       controller.searchController.text = '若林';
       await waitForSearch(controller);
-      expect(controller.searchResults.length, 1,
-          reason: 'first author search requests=$request '
-              'more=${controller.hasMoreSearch} '
-              'unavailable=${controller.searchTemporarilyUnavailable}');
+      expect(
+        controller.searchResults.length,
+        1,
+        reason:
+            'first author search requests=$request errors=$errors '
+            'more=${controller.hasMoreSearch} '
+            'unavailable=${controller.searchTemporarilyUnavailable}',
+      );
       controller.searchController.clear();
       controller.setBookSearchTarget(BookSearchTarget.title);
       controller.searchController.text = '青天';
