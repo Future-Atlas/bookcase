@@ -6,6 +6,7 @@ import 'package:sharemarium/api/rakuten_api.dart';
 import 'package:sharemarium/controllers/book_list_controller.dart';
 import 'package:sharemarium/models/book.dart';
 import 'package:sharemarium/repositories/book_repository.dart';
+import 'package:sharemarium/services/content_safety_service.dart';
 
 Book book(
   String isbn,
@@ -59,13 +60,19 @@ void main() {
       controller.searchController.text = '鬼滅の';
       expect(controller.searchQuery, '鬼滅の');
       expect(calls, ['鬼']);
+      expect(BookRepository.matchesSearchQuery(book('1', '鬼滅の刃 1'),
+          '鬼滅の', target: BookSearchTarget.title), isTrue);
+      expect(ContentSafetyService.isAdultBook(book('1', '鬼滅の刃 1')), isFalse);
 
       first.complete(
         const RakutenKeywordSearchBatch(books: [], hasMore: false),
       );
       await waitForSearch(controller);
       expect(calls, ['鬼', '鬼滅の']);
-      expect(controller.searchResults.length, 10);
+      expect(controller.searchResults.length, 10,
+          reason: 'calls=$calls query=${controller.searchQuery} '
+              'page=${controller.searchPage} more=${controller.hasMoreSearch} '
+              'unavailable=${controller.searchTemporarilyUnavailable}');
       controller.dispose();
     },
   );
@@ -121,6 +128,10 @@ void main() {
       controller.setBookSearchTarget(BookSearchTarget.author);
       controller.searchController.text = '若林';
       await waitForSearch(controller);
+      expect(controller.searchResults.length, 1,
+          reason: 'first author search requests=$request '
+              'more=${controller.hasMoreSearch} '
+              'unavailable=${controller.searchTemporarilyUnavailable}');
       controller.searchController.clear();
       controller.setBookSearchTarget(BookSearchTarget.title);
       controller.searchController.text = '青天';
