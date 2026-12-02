@@ -346,6 +346,13 @@ class BookListController extends ChangeNotifier {
           }
           notifyListeners();
         },
+        onCover: (book) {
+          if (cancelled()) return;
+          final index = searchResults.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          searchResults[index] = book;
+          notifyListeners();
+        },
       );
 
       // 入力中に別の検索が始まった場合は、古い結果を画面へ反映しない。

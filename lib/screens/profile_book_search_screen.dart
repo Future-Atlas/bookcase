@@ -136,6 +136,12 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
           if (!mounted || generation != _searchGeneration) return;
           setState(() => _results.addAll(books));
         },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
+        },
       );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -165,6 +171,12 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
         onBooks: (books) {
           if (!mounted || generation != _searchGeneration) return;
           setState(() => _results.addAll(books));
+        },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
         },
       );
       if (!mounted || generation != _searchGeneration) return;
