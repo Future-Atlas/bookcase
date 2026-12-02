@@ -29,7 +29,7 @@ void main() {
         target: BookSearchTarget.publisher), isTrue);
   });
 
-  test('publisher mode queries publisherName and keeps provider arrival order', () async {
+  test('publisher mode queries only publisherName and keeps equal matches in order', () async {
     final calls = <String>[];
     final repo = BookRepository(
       stagingRakuten: true,
@@ -211,6 +211,37 @@ void main() {
     }
   });
 
+  test('羅生門 title match is visible before weaker matches in the first window', () async {
+    var requests = 0;
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
+        requests++;
+        expect(endpoint, 'book');
+        expect(keyword, '羅生門');
+        expect(field, 'title');
+        return RakutenKeywordSearchBatch(
+          books: [
+            ...List.generate(29, (i) => candidate(i,
+                title: '羅生門を読む $i')),
+            candidate(30, title: '羅生門', author: '芥川龍之介'),
+            candidate(31, title: '芥川龍之介', author: '羅生門'),
+          ],
+          hasMore: false,
+        );
+      },
+    );
+    final result = await repo.createProgressiveSearch('羅生門',
+        target: BookSearchTarget.title).loadNext(
+          isCancelled: () => false, onBooks: (_) {},
+        );
+    expect(requests, 1);
+    expect(result.books.length, 10);
+    expect(result.books.first.title, '羅生門');
+    expect(result.books.every((book) => book.title.contains('羅生門')), isTrue);
+  });
+
 
   test('explicit target only matches the selected metadata field', () {
     final titleOnly = candidate(1, title: '村上春樹を読む');
@@ -225,7 +256,7 @@ void main() {
         target: BookSearchTarget.title), isTrue);
   });
 
-  test('author mode queries only author in both providers and keeps arrival order', () async {
+  test('author mode queries only author and prioritizes exact matches', () async {
     final calls = <String>[];
     final repo = BookRepository(
       stagingRakuten: true,
@@ -252,7 +283,7 @@ void main() {
           isCancelled: () => false, onBooks: (_) {},
         );
     expect(calls, ['book:author', 'foreign:author']);
-    expect(result.books.map((book) => book.id), ['book-2', 'book-3']);
+    expect(result.books.map((book) => book.id), ['book-3', 'book-2']);
   });
 
   test('kanji title mode does not infer author priority', () async {
