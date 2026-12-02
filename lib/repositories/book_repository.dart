@@ -1032,6 +1032,11 @@ class BookSearchSession {
 
   bool get hasMore => _pending.isNotEmpty || _sources.isNotEmpty;
 
+  /// Avoid spending a display slot on a book already shown from loaded cards.
+  void excludeAlreadyShown(Iterable<Book> books) {
+    _seen.addAll(books.map(_key));
+  }
+
   static String _key(Book book) {
     final isbn = book.isbn.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
     // ISBN-10 and ISBN-13 editions may be returned by different providers.
