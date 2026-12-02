@@ -1046,6 +1046,24 @@ class BookSearchSession {
     return isbn.isEmpty ? book.id : isbn;
   }
 
+  List<Book> _rankSelectedField(Iterable<Book> books) {
+    final field = target.field;
+    if (field == null) return books.toList(growable: false);
+    final normalized = BookRepository._normalizeForSearch(query);
+    final tokens = query.split(RegExp(r'[\s\u3000・･]+'))
+        .map(BookRepository._normalizeForSearch)
+        .where((token) => token.isNotEmpty).toList();
+    final indexed = books.toList(growable: false).asMap().entries.toList();
+    int quality(Book book) => BookRepository._matchQuality(
+        BookRepository._normalizeForSearch(
+            BookRepository._fieldValue(book, field)), normalized, tokens);
+    indexed.sort((a, b) {
+      final byQuality = quality(b.value).compareTo(quality(a.value));
+      return byQuality != 0 ? byQuality : a.key.compareTo(b.key);
+    });
+    return indexed.map((entry) => entry.value).toList(growable: false);
+  }
+
   /// Publish a small, age-filtered group as soon as it is available.
   /// Continue until the requested display quota is filled or all sources
   /// are exhausted. A failed provider is skipped for this attempt, not
@@ -1137,11 +1155,11 @@ class BookSearchSession {
           continue;
         }
         if (isCancelled()) break;
-        // Display matching books in their original provider order.
-        // Do not infer field priority, allocate slots, or rerank the results.
-        final matches = books.where((book) =>
+        // Rank matches only within the selected field. An exact title such
+        // as 羅生門 should not be buried behind ten loosely matching editions.
+        final matches = _rankSelectedField(books.where((book) =>
             BookRepository.matchesSearchQuery(book, query, target: target) &&
-            _seen.add(_key(book)));
+            _seen.add(_key(book))));
         _pending.addAll(matches);
       }
       final unavailable = _remaining > 0 && _sources.isNotEmpty &&
