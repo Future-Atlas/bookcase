@@ -969,6 +969,8 @@ class BookSearchSession {
 
     final selected = target.field;
     final fields = selected == null ? BookSearchField.values : [selected];
+    // Keep the original search first. Alternate spellings and shortened
+    // terms are only fetched when the existing candidates cannot fill a page.
     final kanaTerms = RakutenApi.buildKanaSearchKeywordVariants(query);
     final variants = <String>{
       ...kanaTerms,
@@ -1001,25 +1003,6 @@ class BookSearchSession {
   static String _key(Book book) =>
       RakutenApi.searchCoverIsbn(book.isbn) ??
       (book.isbn.isEmpty ? book.id : book.isbn.replaceAll('-', ''));
-
-  List<Book> _rankSelectedField(Iterable<Book> books) {
-    final field = target.field;
-    final items = books.toList(growable: false);
-    if (field == null) return items;
-    final normalized = BookRepository._normalizeForSearch(query);
-    final tokens = query.split(RegExp(r'[\s\u3000・･]+'))
-        .map(BookRepository._normalizeForSearch)
-        .where((token) => token.isNotEmpty).toList();
-    int quality(Book book) => BookRepository._matchQuality(
-        BookRepository._normalizeForSearch(BookRepository._fieldValue(book, field)),
-        normalized, tokens);
-    final indexed = items.asMap().entries.toList();
-    indexed.sort((a, b) {
-      final byQuality = quality(b.value).compareTo(quality(a.value));
-      return byQuality != 0 ? byQuality : a.key.compareTo(b.key);
-    });
-    return indexed.map((entry) => entry.value).toList(growable: false);
-  }
 
   /// Retain openBD safety enrichment, without substituting its bibliography
   /// or jacket for the NDL record.
@@ -1130,9 +1113,11 @@ class BookSearchSession {
           if (result.hasMore && result.rawCount > 0 && source.position <= 500) {
             _sources.addLast(source);
           }
-          final matches = _rankSelectedField(result.books.where((book) =>
-              BookRepository.matchesSearchQuery(book, query, target: target) &&
-              _seen.add(_key(book))));
+          // NDL is responsible for matching the requested field and ordering
+          // its results. In particular, a spelling/shortened-term fallback
+          // may find a valid book whose metadata differs from the original
+          // query. Only remove duplicates here; safety is checked before display.
+          final matches = result.books.where((book) => _seen.add(_key(book)));
           _pending.addAll(matches);
         } catch (_) {
           failed.add(source);

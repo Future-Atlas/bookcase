@@ -14,9 +14,12 @@ test('all book search surfaces request ten results with paging', () => {
 
   assert.match(repo, /String query, \{int page = 1, int count = 10\}/);
   const progressive = repo.slice(repo.indexOf('class BookSearchSession'), repo.indexOf('class _ProgressiveSource'));
-  assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority/);
+  assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority|_rankSelectedField|matchesSearchQuery|\.sort\(/);
   assert.match(progressive, /_pending\.addAll\(matches\)/);
-  assert.match(progressive, /target: target/);
+  assert.match(progressive, /result\.books\.where\(\(book\) => _seen\.add\(_key\(book\)\)\)/);
+  assert.match(progressive, /final selected = target\.field/);
+  assert.match(progressive, /buildKanaSearchKeywordVariants\(query\)/);
+  assert.match(progressive, /buildSearchKeywordVariants\(term\)/);
   assert.match(home, /count: 10,/);
   assert.match(home, /session\.loadNext\(\s*count: 10,/);
   assert.match(profile, /session\.loadNext\(\s*count: 10,/);

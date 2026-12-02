@@ -19,7 +19,7 @@ NdlSearchBatch batch(List<Book> books) =>
     NdlSearchBatch(books: books, rawCount: books.length, hasMore: false);
 
 void main() {
-  test('NDL requests 500 candidates first, ranks selected field, retains unused books', () async {
+  test('NDL requests 500 candidates first, preserves provider order, retains unused books', () async {
     final calls = <String>[];
     final repo = BookRepository(
       stagingRakuten: true,
@@ -43,13 +43,15 @@ void main() {
     final first = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
     final second = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
     expect(first.books.length, 10);
-    expect(first.books.first.title, '村上');
+    expect(first.books.first.id, 'book-0');
+    expect(first.books.last.id, 'book-9');
     expect(second.books.length, 10);
+    expect(second.books.first.id, 'book-10');
     expect([...first.books, ...second.books].map((b) => b.id).toSet().length, 20);
     expect(calls, ['村上']);
   });
 
-  test('explicit targets only match the chosen field', () async {
+  test('explicit targets pass the chosen field to NDL without local metadata filtering', () async {
     for (final (target, field) in [
       (BookSearchTarget.title, BookSearchField.title),
       (BookSearchTarget.author, BookSearchField.author),
@@ -69,7 +71,9 @@ void main() {
       );
       final result = await repo.createProgressiveSearch('村上', target: target)
           .loadNext(isCancelled: () => false, onBooks: (_) {});
-      expect(result.books.map((book) => book.id), ['book-' + (field.index + 1).toString()]);
+      // NDL may match reading forms or other indexed metadata that are
+      // not present literally in the display fields. Trust its result set.
+      expect(result.books.map((book) => book.id), ['book-1', 'book-2', 'book-3']);
     }
   });
 
@@ -99,6 +103,44 @@ void main() {
     expect(calls, ['なると', 'ナルト']);
     expect(result.books.length, 10);
     expect(shown.first.title, '大人になると');
+  });
+
+  test('shortened fallback accepts corrected title without matching original typo', () async {
+    final calls = <String>[];
+    const query = 'ストーリーの解剖学学';
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.title);
+        expect(count, 500);
+        calls.add(term);
+        if (term == query) return empty;
+        expect(term, 'ストーリーの');
+        return batch([candidate(1, title: 'ストーリーの解剖学')]);
+      },
+    );
+    final result = await repo.createProgressiveSearch(query, target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(calls, [query, 'ストーリーの']);
+    expect(result.books.single.title, 'ストーリーの解剖学');
+  });
+
+  test('a full normal result does not issue spelling or shortened fallback requests', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        calls.add(term);
+        return batch(List.generate(20, (i) => candidate(i)));
+      },
+    );
+    const query = 'ストーリーの解剖学';
+    final session = repo.createProgressiveSearch(query, target: BookSearchTarget.title);
+    final first = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    final second = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(first.books.length, 10);
+    expect(second.books.length, 10);
+    expect(calls, [query]);
   });
 
   test('display is not blocked by cover lookup and metadata remains NDL', () async {
