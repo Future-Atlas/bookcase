@@ -17,8 +17,8 @@ test('all book search surfaces request ten results with paging', () => {
   assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority/);
   assert.match(progressive, /_pending\.addAll\(matches\)/);
   assert.match(progressive, /target: target/);
-  assert.match(home, /count: 10,/);
-  assert.match(home, /session\.loadNext\(\s*count: 10,/);
+  assert.match(home, /session\.loadNext\(\s*count: 10 - \(reset \? searchResults\.length : 0\),/);
+  assert.match(home, /excludeAlreadyShown\(localMatches\)/);
   assert.match(profile, /session\.loadNext\(\s*count: 10,/);
   assert.match(home, /onBooks: \(books\)/);
   assert.match(profile, /onBooks: \(books\)/);

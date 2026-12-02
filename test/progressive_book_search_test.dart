@@ -399,6 +399,27 @@ void main() {
     expect(shown.map((book) => book.id).toSet().length, 30);
   });
 
+  test('already displayed local books do not consume remote result slots', () async {
+    final local = candidate(1, title: '鬼滅の刃 1');
+    final repository = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      progressiveRakutenFetcher: (_, __, ___, ____, _____) async =>
+          RakutenKeywordSearchBatch(
+            books: [local, candidate(2, title: '鬼滅の刃 2')],
+            hasMore: false,
+          ),
+      fieldFetcher: (_, __, ___, ____, _____) async => empty,
+    );
+    final session = repository.createProgressiveSearch('鬼滅',
+        target: BookSearchTarget.title);
+    session.excludeAlreadyShown([local]);
+    final result = await session.loadNext(
+      count: 1, isCancelled: () => false, onBooks: (_) {},
+    );
+    expect(result.books.map((book) => book.id), ['book-2']);
+  });
+
   test('exhausted sources return fewer than ten instead of looping', () async {
     final repo = BookRepository(
       stagingRakuten: false,
