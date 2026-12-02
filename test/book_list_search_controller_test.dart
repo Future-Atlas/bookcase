@@ -41,7 +41,6 @@ void main() {
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
-        progressiveSearchErrorObserver: errors.add,
         progressiveRakutenFetcher: (endpoint, keyword, field, page, count) {
           calls.add(keyword);
           if (keyword == '鬼') return first.future;
@@ -55,7 +54,10 @@ void main() {
         fieldFetcher: (_, __, ___, ____, _____) async =>
             const NdlSearchBatch(books: [], rawCount: 0, hasMore: false),
       );
-      final controller = BookListController(repository: repository);
+      final controller = BookListController(
+        repository: repository,
+        onSearchError: errors.add,
+      );
       controller.searchController.text = '鬼';
       controller.searchController.text = '鬼滅';
       controller.searchController.text = '鬼滅の刃';
@@ -118,7 +120,6 @@ void main() {
       final repository = BookRepository(
         stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
-        progressiveSearchErrorObserver: errors.add,
         progressiveRakutenFetcher: (_, __, ___, ____, _____) async {
           request++;
           return RakutenKeywordSearchBatch(
@@ -138,7 +139,10 @@ void main() {
         fieldFetcher: (_, __, ___, ____, _____) async =>
             const NdlSearchBatch(books: [], rawCount: 0, hasMore: false),
       );
-      final controller = BookListController(repository: repository);
+      final controller = BookListController(
+        repository: repository,
+        onSearchError: errors.add,
+      );
       controller.setBookSearchTarget(BookSearchTarget.author);
       controller.searchController.text = '若林';
       await waitForSearch(controller);

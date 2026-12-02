@@ -12,7 +12,7 @@ import '../services/content_safety_service.dart';
 import '../services/supabase_service.dart';
 
 class BookListController extends ChangeNotifier {
-  BookListController({BookRepository? repository})
+  BookListController({BookRepository? repository, this.onSearchError})
     : _catalogRepository = repository ?? BookRepository() {
     searchController.addListener(_onSearchChanged);
   }
@@ -91,6 +91,7 @@ class BookListController extends ChangeNotifier {
   bool _allowAdultContent = false;
 
   BookRepository _catalogRepository;
+  final void Function(Object error)? onSearchError;
 
   BookRepository get _repository => _catalogRepository;
 
@@ -415,7 +416,8 @@ class BookListController extends ChangeNotifier {
       // All books were already appended as their safe groups arrived.
       searchPage = requestedPage + 1;
       hasMoreSearch = batch.hasMore;
-    } catch (_) {
+    } catch (error) {
+      onSearchError?.call(error);
       if (generation == _searchGeneration &&
           !userSearchMode &&
           query == searchQuery.trim()) {
