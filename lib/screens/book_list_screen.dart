@@ -1680,8 +1680,10 @@ class _BookListScreenState extends State<BookListScreen> {
             child: Center(
               child: Column(
                 children: [
-                  const Text(
-                    '書籍データを取得できませんでした。通信状況を確認して再試行してください。',
+                  Text(
+                    results.isEmpty
+                        ? '書籍データを取得できませんでした。通信状況を確認して再試行してください。'
+                        : '追加の書籍データを取得できませんでした。表示中の候補以外も探す場合は再試行してください。',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
