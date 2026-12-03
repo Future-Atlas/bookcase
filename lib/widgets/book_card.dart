@@ -11,6 +11,7 @@ class BookCard extends StatefulWidget {
   final double marginRight;
   final double marginBottom;
   final bool showDescription;
+  final bool rakutenSearchOnly;
   final int descriptionMaxLines;
 
   const BookCard({
@@ -23,6 +24,7 @@ class BookCard extends StatefulWidget {
     this.marginRight = 16,
     this.marginBottom = 12,
     this.showDescription = false,
+    this.rakutenSearchOnly = false,
     this.descriptionMaxLines = 2,
   });
 
@@ -105,7 +107,7 @@ class _BookCardState extends State<BookCard> {
                     height: cardHeight * widget.coverHeightRatio,
                     child: Hero(
                       tag: 'book-cover-${widget.book.id}',
-                      child: BookCoverImage(book: widget.book),
+                      child: BookCoverImage(book: widget.book, rakutenSearchOnly: widget.rakutenSearchOnly),
                     ),
                   ),
                   Align(
@@ -149,7 +151,9 @@ class _BookCardState extends State<BookCard> {
                                   ),
                                   const SizedBox(width: 2),
                                   Text(
-                                    widget.book.ratingAvg.toStringAsFixed(1),
+                                    widget.rakutenSearchOnly
+                                        ? '—'
+                                        : widget.book.ratingAvg.toStringAsFixed(1),
                                     style: const TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,

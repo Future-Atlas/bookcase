@@ -1725,6 +1725,11 @@ class _BookListScreenState extends State<BookListScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('書誌情報：国立国会図書館サーチ／書影：楽天ブックス',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
               BookSearchResults(books: results, onTap: _showBookDetailDialog),
               if (!_controller.isSearching &&
                   _controller.canLoadMoreSearchResults)

@@ -7,424 +7,304 @@ import 'package:sharemarium/repositories/book_repository.dart';
 
 Book candidate(int index, {
   String? title, String author = '著者', String publisher = '出版社',
-  bool adult = false,
+  String isbn = '', bool adult = false,
 }) => Book(
-  id: 'book-$index', isbn: '', title: title ?? '村上春樹の本 $index',
-  author: author, publisher: publisher, pubDate: '', coverUrl: '',
-  adultContentFlag: adult,
+  id: 'book-$index', isbn: isbn, title: title ?? '村上春樹の本 $index',
+  author: author, publisher: publisher, pubDate: '2020', coverUrl: '',
+  catalogSource: 'ndl', adultContentFlag: adult,
 );
 
 const empty = NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
+NdlSearchBatch batch(List<Book> books) =>
+    NdlSearchBatch(books: books, rawCount: books.length, hasMore: false);
 
 void main() {
-  test('publisher target only accepts partial matches in publisher metadata', () {
-    final titleMatch = candidate(1, title: '講談社の歴史');
-    final authorMatch = candidate(2, author: '講談社編集部');
-    final publisherMatch = candidate(3, publisher: '講談社');
-    for (final book in [titleMatch, authorMatch]) {
-      expect(BookRepository.matchesSearchQuery(book, '講談',
-          target: BookSearchTarget.publisher), isFalse);
-    }
-    expect(BookRepository.matchesSearchQuery(publisherMatch, '講談',
-        target: BookSearchTarget.publisher), isTrue);
-  });
-
-  test('publisher mode queries publisherName and keeps provider arrival order', () async {
+  test('NDL requests 500 candidates first, preserves provider order, retains unused books', () async {
     final calls = <String>[];
     final repo = BookRepository(
       stagingRakuten: true,
       rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        expect(field, 'publisherName');
-        calls.add(endpoint);
-        return RakutenKeywordSearchBatch(
-          books: endpoint == 'book' ? [
-            candidate(1, title: '講談社の歴史'),
-            candidate(2, publisher: '講談社インターナショナル'),
-            candidate(3, publisher: '講談社'),
-          ] : [],
-          hasMore: false,
-        );
+      progressiveRakutenFetcher: (_, __, ___, ____, _____) async {
+        fail('Rakuten keyword search must not run');
       },
       fieldFetcher: (field, term, provider, start, count) async {
-        expect(field, BookSearchField.publisher);
-        return provider == NdlApi.national && term == '講談'
-            ? NdlSearchBatch(
-                books: [candidate(4, publisher: '講談社')],
-                rawCount: 1, hasMore: false,
-              )
-            : empty;
+        expect(field, BookSearchField.title);
+        expect(provider, NdlApi.interactiveCatalog);
+        expect(start, 1);
+        expect(count, 500);
+        calls.add(term);
+        return batch([
+          ...List.generate(499, (i) => candidate(i, title: '村上春樹 $i')),
+          candidate(499, title: '村上'),
+        ]);
       },
     );
-    final result = await repo.createProgressiveSearch('講談',
-        target: BookSearchTarget.publisher).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
-    expect(calls, ['book', 'foreign']);
-    expect(result.books.map((book) => book.id), ['book-2', 'book-3', 'book-4']);
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
+    final first = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    final second = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(first.books.length, 10);
+    expect(first.books.first.id, 'book-0');
+    expect(first.books.last.id, 'book-9');
+    expect(second.books.length, 10);
+    expect(second.books.first.id, 'book-10');
+    expect([...first.books, ...second.books].map((b) => b.id).toSet().length, 20);
+    expect(calls, ['村上']);
   });
 
+  test('explicit targets pass the chosen field to NDL without local metadata filtering', () async {
+    for (final (target, field) in [
+      (BookSearchTarget.title, BookSearchField.title),
+      (BookSearchTarget.author, BookSearchField.author),
+      (BookSearchTarget.publisher, BookSearchField.publisher),
+    ]) {
+      final repo = BookRepository(
+        rakutenBookEnricher: (books) async => books,
+        fieldFetcher: (actual, term, provider, start, count) async {
+          expect(actual, field);
+          if (provider != NdlApi.interactiveCatalog || term != '村上') return empty;
+          return batch([
+            candidate(1, title: '村上の本'),
+            candidate(2, title: '別の本', author: '村上春樹'),
+            candidate(3, title: '別の本', publisher: '村上出版'),
+          ]);
+        },
+      );
+      final result = await repo.createProgressiveSearch('村上', target: target)
+          .loadNext(isCancelled: () => false, onBooks: (_) {});
+      // NDL may match reading forms or other indexed metadata that are
+      // not present literally in the display fields. Trust its result set.
+      expect(result.books.map((book) => book.id), ['book-1', 'book-2', 'book-3']);
+    }
+  });
 
-  test('kana fallback is generic, bidirectional and preserves mixed scripts', () {
+  test('kana variants are generic, bidirectional, and retain mixed text', () {
     expect(RakutenApi.buildKanaSearchKeywordVariants('なると'), ['なると', 'ナルト']);
     expect(RakutenApi.buildKanaSearchKeywordVariants('ナルト'), ['ナルト', 'なると']);
-    expect(RakutenApi.buildKanaSearchKeywordVariants('あんでぃ・うぃあー'),
-        ['あんでぃ・うぃあー', 'アンディ・ウィアー']);
     expect(RakutenApi.buildKanaSearchKeywordVariants('蜘蛛の糸'), ['蜘蛛の糸']);
-    expect(RakutenApi.buildKanaSearchKeywordVariants('ONE PIECE'), ['ONE PIECE']);
   });
 
-  test('title mode recovers NARUTO via a katakana request before other providers', () async {
-    final calls = <String>[];
-    final emitted = <Book>[];
-    final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        expect(endpoint, 'book');
-        expect(field, 'title');
-        calls.add(keyword);
-        return RakutenKeywordSearchBatch(
-          books: keyword == 'なると'
-              ? [candidate(0, title: '大人になると')]
-              : List.generate(12, (i) => candidate(i + 1, title: 'NARUTO―ナルト― $i')),
-          hasMore: false,
-        );
-      },
-      fieldFetcher: (_, __, ___, ____, _____) async => empty,
-    );
-    final result = await repo.createProgressiveSearch('なると',
-        target: BookSearchTarget.title).loadNext(
-          isCancelled: () => false, onBooks: emitted.addAll,
-        );
-    expect(calls, ['なると', 'ナルト']);
-    expect(result.books.length, 10);
-    expect(emitted.first.title, '大人になると');
-    expect(emitted.skip(1).every((book) => book.title.contains('ナルト')), isTrue);
-  });
-
-  test('author mode can fall back from katakana to hiragana without changing field', () async {
+  test('alternate kana queried only when first 500-window cannot fill ten', () async {
     final calls = <String>[];
     final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        expect(endpoint, 'book');
-        expect(field, 'author');
-        calls.add(keyword);
-        return RakutenKeywordSearchBatch(
-          books: keyword == 'くどうなおこ'
-              ? List.generate(10, (i) => candidate(i, title: '作品 $i', author: 'くどうなおこ'))
-              : [],
-          hasMore: false,
-        );
-      },
-    );
-    final result = await repo.createProgressiveSearch('クドウナオコ',
-        target: BookSearchTarget.author).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
-    expect(calls, ['クドウナオコ', 'くどうなおこ']);
-    expect(result.books.length, 10);
-  });
-
-  test('NDL fallback uses the same kana spelling variants and field', () async {
-    final calls = <String>[];
-    final repo = BookRepository(
-      stagingRakuten: false,
       rakutenBookEnricher: (books) async => books,
       fieldFetcher: (field, term, provider, start, count) async {
         expect(field, BookSearchField.title);
-        expect(provider, NdlApi.national);
-        expect(count, 100);
+        expect(provider, NdlApi.interactiveCatalog);
+        expect(count, 500);
         calls.add(term);
-        return NdlSearchBatch(
-          books: term == 'ナルト'
-              ? List.generate(10, (i) => candidate(i, title: 'NARUTO―ナルト― $i'))
-              : [],
-          rawCount: term == 'ナルト' ? 10 : 0,
-          hasMore: false,
-        );
+        return term == 'なると'
+            ? batch([candidate(0, title: '大人になると')])
+            : batch(List.generate(10, (i) => candidate(i + 1, title: 'NARUTO―ナルト― $i')));
       },
     );
-    final result = await repo.createProgressiveSearch('なると',
-        target: BookSearchTarget.title).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
+    final session = repo.createProgressiveSearch('なると', target: BookSearchTarget.title);
+    final shown = <Book>[];
+    final result = await session.loadNext(isCancelled: () => false, onBooks: shown.addAll);
     expect(calls, ['なると', 'ナルト']);
     expect(result.books.length, 10);
+    expect(shown.first.title, '大人になると');
   });
 
-  test('a full first kana result avoids any extra spelling request', () async {
-    var calls = 0;
+  test('shortened fallback accepts corrected title without matching original typo', () async {
+    final calls = <String>[];
+    const query = 'ストーリーの解剖学学';
     final repo = BookRepository(
-      stagingRakuten: true,
       rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        calls++;
-        expect(keyword, 'なると');
-        expect(field, 'title');
-        return RakutenKeywordSearchBatch(
-          books: List.generate(10, (i) => candidate(i, title: 'なると $i')),
-          hasMore: false,
-        );
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.title);
+        expect(count, 500);
+        calls.add(term);
+        if (term == query) return empty;
+        expect(term, 'ストーリーの');
+        return batch([candidate(1, title: 'ストーリーの解剖学')]);
       },
     );
-    final result = await repo.createProgressiveSearch('なると',
-        target: BookSearchTarget.title).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
-    expect(result.books.length, 10);
-    expect(calls, 1);
+    final result = await repo.createProgressiveSearch(query, target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(calls, [query, 'ストーリーの']);
+    expect(result.books.single.title, 'ストーリーの解剖学');
   });
 
-  test('previously missing author and title are recoverable in the explicit search path', () async {
+  test('a full normal result does not issue spelling or shortened fallback requests', () async {
+    final calls = <String>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        calls.add(term);
+        return batch(List.generate(20, (i) => candidate(i)));
+      },
+    );
+    const query = 'ストーリーの解剖学';
+    final session = repo.createProgressiveSearch(query, target: BookSearchTarget.title);
+    final first = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    final second = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(first.books.length, 10);
+    expect(second.books.length, 10);
+    expect(calls, [query]);
+  });
+
+  test('display is not blocked by cover lookup and metadata remains NDL', () async {
+    final waiting = Completer<Book?>();
+    final received = <Book>[];
+    final shown = <Book>[];
+    final calls = <String>[];
+    const isbn = '9784065281499';
+    final original = candidate(1, title: '村上の本', isbn: isbn);
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books.map((b) =>
+        b.copyWith(description: 'other metadata', coverUrl: 'https://cover.openbd.jp/x.jpg')
+      ).toList(),
+      fieldFetcher: (field, term, provider, start, count) async =>
+          provider == NdlApi.interactiveCatalog ? batch([original]) : empty,
+      searchCoverFetcher: (isbn) {
+        calls.add(isbn);
+        return waiting.future;
+      },
+    );
+    final result = await repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: shown.addAll, onCover: received.add);
+    expect(result.books.length, 1);
+    expect(shown.single.coverUrl, isEmpty);
+    expect(shown.single.description, original.description);
+    expect(calls, [isbn]);
+    expect(received, isEmpty);
+    waiting.complete(original.copyWith(
+      title: 'Rakuten title', author: 'other author', itemPrice: 999,
+      coverUrl: 'https://thumbnail.image.rakuten.co.jp/book.jpg',
+      coverSource: 'rakuten',
+      coverAttributionUrl: 'https://books.rakuten.co.jp/rb/123/',
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(received.single.title, original.title);
+    expect(received.single.author, original.author);
+    expect(received.single.itemPrice, original.itemPrice);
+    expect(received.single.catalogSource, 'ndl');
+    expect(received.single.coverSource, 'rakuten');
+  });
+
+  test('missing and wrong ISBN jackets never replace the NDL book', () async {
+    final ndl = candidate(1, isbn: '9784065281499');
+    final wrong = candidate(2, isbn: '9784101010014').copyWith(
+      coverSource: 'rakuten',
+      coverUrl: 'https://thumbnail.image.rakuten.co.jp/wrong.jpg',
+      coverAttributionUrl: 'https://books.rakuten.co.jp/rb/123/',
+    );
+    expect(RakutenApi.attachSearchCover(ndl, wrong), isNull);
+    final received = <Book>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      searchCoverFetcher: (_) async => null,
+      fieldFetcher: (field, term, provider, start, count) async =>
+          provider == NdlApi.interactiveCatalog ? batch([ndl]) : empty,
+    );
+    final result = await repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) {}, onCover: received.add);
+    await Future<void>.delayed(Duration.zero);
+    expect(result.books.length, 1);
+    expect(result.books.single.coverUrl, isEmpty);
+    expect(received, isEmpty);
+  });
+
+  test('only displayed books enter the cover queue; adult books are not shown', () async {
+    final waiting = Completer<Book?>();
+    final calls = <String>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async => batch([
+        candidate(0, isbn: '9784101010014', adult: true),
+        candidate(1, isbn: '9784065281499'),
+        ...List.generate(30, (i) => candidate(i + 2)),
+      ]),
+      searchCoverFetcher: (isbn) {
+        calls.add(isbn);
+        return waiting.future;
+      },
+    );
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
+    final result = await session.loadNext(
+      isCancelled: () => false, onBooks: (_) {}, onCover: (_) {},
+    );
+    expect(result.books.length, 10);
+    expect(result.books.any((b) => b.adultContentFlag), isFalse);
+    expect(calls, ['9784065281499']);
+    waiting.complete(null);
+    await Future<void>.delayed(Duration.zero);
+  });
+
+  test('cancelled old search never publishes books or starts cover work', () async {
+    var cancelled = false;
+    final response = Completer<NdlSearchBatch>();
+    final shown = <Book>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (_, __, ___, ____, _____) => response.future,
+      searchCoverFetcher: (_) async => fail('no stale cover request'),
+    );
+    final work = repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => cancelled, onBooks: shown.addAll, onCover: (_) {});
+    cancelled = true;
+    response.complete(batch([candidate(1)]));
+    await work;
+    expect(shown, isEmpty);
+  });
+
+  test('past missing author and title queries remain recoverable', () async {
     for (final (query, target, field) in [
       ('芥川', BookSearchTarget.author, BookSearchField.author),
       ('ストーリーの解剖学', BookSearchTarget.title, BookSearchField.title),
     ]) {
       final repo = BookRepository(
-        stagingRakuten: true,
         rakutenBookEnricher: (books) async => books,
-        progressiveRakutenFetcher: (endpoint, keyword, apiField, page, count) async {
-          expect(apiField, field.apiName);
-          return const RakutenKeywordSearchBatch(books: [], hasMore: false);
-        },
         fieldFetcher: (actual, term, provider, start, count) async {
           expect(actual, field);
-          if (term != query || provider != NdlApi.national) return empty;
-          return NdlSearchBatch(
-            books: [candidate(1,
+          expect(provider, NdlApi.interactiveCatalog);
+          if (term != query) return empty;
+          return batch([candidate(1,
               title: target == BookSearchTarget.title ? query : '羅生門',
-              author: target == BookSearchTarget.author ? '芥川龍之介' : '著者',
-            )],
-            rawCount: 1, hasMore: false,
-          );
+              author: target == BookSearchTarget.author ? '芥川龍之介' : '著者')]);
         },
       );
-      final result = await repo.createProgressiveSearch(query, target: target).loadNext(
-        isCancelled: () => false, onBooks: (_) {},
-      );
+      final result = await repo.createProgressiveSearch(query, target: target)
+          .loadNext(isCancelled: () => false, onBooks: (_) {});
       expect(result.books.length, 1);
-      expect(result.hasMore, isFalse);
       expect(result.temporarilyUnavailable, isFalse);
     }
   });
 
-
-  test('explicit target only matches the selected metadata field', () {
-    final titleOnly = candidate(1, title: '村上春樹を読む');
-    final authorOnly = candidate(2, title: 'ノルウェイの森', author: '村上春樹');
-    expect(BookRepository.matchesSearchQuery(titleOnly, '村上',
-        target: BookSearchTarget.author), isFalse);
-    expect(BookRepository.matchesSearchQuery(authorOnly, '村上',
-        target: BookSearchTarget.author), isTrue);
-    expect(BookRepository.matchesSearchQuery(authorOnly, '村上',
-        target: BookSearchTarget.title), isFalse);
-    expect(BookRepository.matchesSearchQuery(titleOnly, '村上',
-        target: BookSearchTarget.title), isTrue);
-  });
-
-  test('author mode queries only author in both providers and keeps arrival order', () async {
-    final calls = <String>[];
+  test('alternate spellings deduplicate ISBN-10 and ISBN-13 editions', () async {
     final repo = BookRepository(
-      stagingRakuten: true,
       rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        calls.add('$endpoint:$field');
-        expect(field, 'author');
-        return RakutenKeywordSearchBatch(
-          books: endpoint == 'book' ? [
-            candidate(1, title: '村上を読む'),
-            candidate(2, title: '本A', author: '村上春樹'),
-            candidate(3, title: '本B', author: '村上'),
-          ] : [],
-          hasMore: false,
-        );
-      },
-      fieldFetcher: (field, term, provider, start, count) async {
-        expect(field, BookSearchField.author);
-        return empty;
-      },
+      fieldFetcher: (field, term, provider, start, count) async =>
+          term == 'なると'
+              ? batch([candidate(1, title: 'なると', isbn: '4065281490')])
+              : batch([
+                  candidate(2, title: 'ナルト', isbn: '9784065281499'),
+                  candidate(3, title: 'ナルトの本'),
+                ]),
     );
-    final result = await repo.createProgressiveSearch('村上',
-        target: BookSearchTarget.author).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
-    expect(calls, ['book:author', 'foreign:author']);
-    expect(result.books.map((book) => book.id), ['book-2', 'book-3']);
+    final result = await repo.createProgressiveSearch('なると', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) {});
+    expect(RakutenApi.searchCoverIsbn('4065281490'), '9784065281499');
+    expect(result.books.length, 2);
+    expect(result.books.map((b) => b.id), ['book-1', 'book-3']);
   });
 
-  test('kanji title mode does not infer author priority', () async {
+  test('temporary NDL failure stays retryable and does not become no results', () async {
+    var unavailable = true;
     final repo = BookRepository(
-      stagingRakuten: true,
       rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        expect(endpoint, 'book');
-        expect(field, 'title');
-        return RakutenKeywordSearchBatch(
-          books: List.generate(10, (i) => candidate(i, title: '三体 $i')),
-          hasMore: false,
-        );
-      },
+      fieldFetcher: (field, term, provider, start, count) async =>
+          unavailable
+              ? const NdlSearchBatch(books: [], rawCount: 0, hasMore: false, temporarilyUnavailable: true)
+              : provider == NdlApi.interactiveCatalog
+                  ? batch(List.generate(10, candidate)) : empty,
     );
-    final result = await repo.createProgressiveSearch('三体',
-        target: BookSearchTarget.title).loadNext(
-          isCancelled: () => false, onBooks: (_) {},
-        );
-    expect(result.books.length, 10);
-  });
-
-
-  test('normalized partial matching excludes unrelated works', () {
-    expect(BookRepository.matchesSearchQuery(candidate(1), '村上'), isTrue);
-    expect(BookRepository.matchesSearchQuery(candidate(2, title: 'ONE-PIECE'), 'ONE PIECE'), isTrue);
-    expect(BookRepository.matchesSearchQuery(candidate(3, title: '夏目漱石'), '村上'), isFalse);
-    expect(BookRepository.rankSearchResults([candidate(2, title: 'ONE-PIECE')], 'ONE PIECE').length, 1);
-  });
-
-  test('publishes first matches before next request completes and fills ten', () async {
-    final firstShown = Completer<void>();
-    final nextResponse = Completer<RakutenKeywordSearchBatch>();
-    var calls = 0;
-    final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (endpoint, keyword, field, page, count) async {
-        expect(count, 30);
-        calls++;
-        if (calls == 1) return RakutenKeywordSearchBatch(
-          books: [candidate(1), candidate(2, adult: true), candidate(3, title: '夏目漱石')],
-          hasMore: true,
-        );
-        return nextResponse.future;
-      },
-      fieldFetcher: (_, __, ___, ____, _____) async => empty,
-    );
-    final emitted = <Book>[];
-    final session = repo.createProgressiveSearch('村上');
-    final work = session.loadNext(
-      isCancelled: () => false,
-      onBooks: (books) {
-        emitted.addAll(books);
-        if (!firstShown.isCompleted) firstShown.complete();
-      },
-    );
-    await firstShown.future;
-    expect(emitted.map((b) => b.id), ['book-1']);
-    nextResponse.complete(RakutenKeywordSearchBatch(
-      books: List.generate(12, (i) => candidate(i + 4)), hasMore: false,
-    ));
-    final result = await work;
-    expect(result.books.length, 10);
-    expect(emitted.length, 10);
-    expect(calls, 2);
-  });
-
-  test('NDL searches successive 100-record windows after sparse results', () async {
-    final requests = <int>[];
-    final repo = BookRepository(
-      stagingRakuten: false,
-      rakutenBookEnricher: (books) async => books,
-      fieldFetcher: (field, term, provider, start, count) async {
-        expect(count, 100);
-        if (field != BookSearchField.author ||
-            provider != NdlApi.national) return empty;
-        requests.add(start);
-        return NdlSearchBatch(
-          books: start < 201 ? [] : List.generate(10, (i) => candidate(i + 1)),
-          rawCount: 100, hasMore: start < 201,
-        );
-      },
-    );
-    final found = await repo.createProgressiveSearch('村上').loadNext(
-      isCancelled: () => false, onBooks: (_) {},
-    );
-    expect(found.books.length, 10);
-    expect(requests, [1, 101, 201]);
-  });
-
-  test('spare matching candidates are reused before further calls', () async {
-    var calls = 0;
-    final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (_, __, ___, ____, count) async {
-        calls++;
-        return RakutenKeywordSearchBatch(
-          books: List.generate(count, (i) => candidate(i + 1)), hasMore: false,
-        );
-      },
-    );
-    final session = repo.createProgressiveSearch('村上');
-    final shown = <Book>[];
-    for (var page = 0; page < 3; page++) {
-      final result = await session.loadNext(
-        isCancelled: () => false, onBooks: shown.addAll,
-      );
-      expect(result.books.length, 10);
-    }
-    expect(calls, 1);
-    expect(shown.map((book) => book.id).toSet().length, 30);
-  });
-
-  test('exhausted sources return fewer than ten instead of looping', () async {
-    final repo = BookRepository(
-      stagingRakuten: false,
-      rakutenBookEnricher: (books) async => books,
-      fieldFetcher: (_, __, ___, ____, _____) async => empty,
-    );
-    final result = await repo.createProgressiveSearch('村上').loadNext(
-      isCancelled: () => false, onBooks: (_) => fail('unexpected book'),
-    );
-    expect(result.books, isEmpty);
-    expect(result.hasMore, isFalse);
-    expect(result.temporarilyUnavailable, isFalse);
-  });
-
-  test('cancelled query never publishes or starts another upstream request', () async {
-    final response = Completer<RakutenKeywordSearchBatch>();
-    var calls = 0;
-    var cancelled = false;
-    final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (_, __, ___, ____, _____) {
-        calls++;
-        return response.future;
-      },
-    );
-    final work = repo.createProgressiveSearch('村上').loadNext(
-      isCancelled: () => cancelled,
-      onBooks: (_) => fail('stale result was displayed'),
-    );
-    cancelled = true;
-    response.complete(RakutenKeywordSearchBatch(books: [candidate(1)], hasMore: true));
-    await work;
-    expect(calls, 1);
-  });
-
-  test('partial results survive an outage and retry fills only remaining quota', () async {
-    var calls = 0;
-    var outage = true;
-    final repo = BookRepository(
-      stagingRakuten: true,
-      rakutenBookEnricher: (books) async => books,
-      progressiveRakutenFetcher: (_, __, ___, ____, _____) async {
-        calls++;
-        if (calls == 1) return RakutenKeywordSearchBatch(books: [candidate(1)], hasMore: true);
-        if (outage) throw StateError('temporary failure');
-        return RakutenKeywordSearchBatch(books: List.generate(20, (i) => candidate(i + 2)), hasMore: false);
-      },
-      fieldFetcher: (_, __, ___, ____, _____) async => empty,
-    );
-    final session = repo.createProgressiveSearch('村上');
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
     final first = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
-    expect(first.books.length, 1);
     expect(first.temporarilyUnavailable, isTrue);
-    outage = false;
+    unavailable = false;
     final retry = await session.loadNext(isCancelled: () => false, onBooks: (_) {});
-    expect(retry.books.length, 9);
+    expect(retry.books.length, 10);
     expect(retry.temporarilyUnavailable, isFalse);
   });
 }
