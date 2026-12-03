@@ -32,6 +32,12 @@ test('all book search surfaces request ten results with paging', () => {
   assert.match(profile, /LatestBookSearchQueue\(\)/);
   assert.doesNotMatch(home, /_matchingLoadedBooks|excludeAlreadyShown/);
   assert.match(progressive, /cachedSearchCoverByIsbn\(book\.isbn\)/);
+  assert.match(progressive, /attachSearchSupplement\(job\.book, cover\)/);
+  assert.match(progressive, /book\.rakutenSupplementUrl\.isNotEmpty/);
+  const detail = read('lib/widgets/book_detail_dialog.dart');
+  assert.match(detail, /fetchSearchCoverByIsbn\(original\.isbn\)/);
+  assert.match(detail, /attachSearchSupplement\(original, supplement\)/);
+  assert.match(detail, /book\.hasReviewRating/);
   assert.match(read('lib/screens/book_list_screen.dart'), /追加の書籍データを取得できませんでした/);
   assert.match(read('lib/screens/book_list_screen.dart'), /BookSearchTargetButton\(/);
   assert.match(profile, /BookSearchTargetButton\(/);

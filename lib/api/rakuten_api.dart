@@ -262,11 +262,34 @@ class RakutenApi {
     );
   }
 
+  /// Supplement only the exact ISBN with optional Rakuten information.
+  /// Neither a missing jacket nor an absent rating invalidates a description.
+  static Book? attachSearchSupplement(Book ndl, Book rakuten) {
+    final isbn = searchCoverIsbn(ndl.isbn);
+    final product = searchCoverProductUri(rakuten.coverAttributionUrl);
+    if (isbn == null || isbn != searchCoverIsbn(rakuten.isbn) ||
+        rakuten.catalogSource != 'rakuten' || product == null) return null;
+    final withCover = attachSearchCover(ndl, rakuten);
+    final description = rakuten.description.trim();
+    if (withCover == null && description.isEmpty && !rakuten.hasReviewRating) {
+      return null;
+    }
+    return (withCover ?? ndl).copyWith(
+      rakutenSupplementUrl: product.toString(),
+      description: description.isNotEmpty ? rakuten.description : ndl.description,
+      descriptionFromRakuten: description.isNotEmpty || ndl.descriptionFromRakuten,
+      ratingAvg: rakuten.hasReviewRating ? rakuten.ratingAvg : 0.0,
+      reviewCount: rakuten.hasReviewRating ? rakuten.reviewCount : 0,
+    );
+  }
+
+  // These historical cover-cache entry points now hold the same ISBN response
+  // including caption and review aggregates. No second provider request.
   static final _searchCovers = <String, ({Book book, DateTime expiresAt})>{};
   static final _searchCoverInFlight = <String, Future<Book?>>{};
 
-  /// Read only fresh, verified Rakuten artwork. The original bibliographic
-  /// record remains NDL-owned.
+  /// Read only fresh, verified Rakuten supplemental data. The original
+  /// bibliographic record remains NDL-owned.
   static Book? cachedSearchCoverByIsbn(String value) {
     final isbn = searchCoverIsbn(value);
     if (isbn == null) return null;
@@ -278,13 +301,13 @@ class RakutenApi {
     return null;
   }
 
-  /// Reuse artwork already returned by Rakuten (e.g. Home genre cards).
+  /// Reuse supplemental data already returned by Rakuten (e.g. Home cards).
   /// Use the original fetch time; reading a cache never extends its lifetime.
   static void rememberSearchCover(Book book) {
     final isbn = searchCoverIsbn(book.isbn);
     final fetched = book.catalogFetchedAt;
     if (isbn == null || fetched == null || book.catalogSource != 'rakuten' ||
-        attachSearchCover(book, book) == null) return;
+        attachSearchSupplement(book, book) == null) return;
     final expires = fetched.add(const Duration(minutes: 5));
     if (!expires.isAfter(DateTime.now().toUtc())) return;
     final previous = _searchCovers[isbn];
@@ -315,8 +338,8 @@ class RakutenApi {
   }
 
   static Future<Book?> _requestSearchCover(String isbn) async {
-    // One request per displayed ISBN. Missing jackets are acceptable;
-    // avoid repeated keyword/other endpoint searches.
+    // One request per displayed ISBN for jacket, caption and ratings.
+    // Missing individual fields are acceptable; no keyword search.
     final endpoint = isbn.startsWith('9784') ? 'book' : 'foreign';
     try {
       final response = await _requestRakuten(endpoint, {
@@ -332,10 +355,10 @@ class RakutenApi {
         if (product == null) continue;
         final book = _bookFromRakutenData(item, fallbackId: isbn, genre: '')
             .copyWith(coverAttributionUrl: product.toString());
-        if (attachSearchCover(book, book) != null) return book;
+        if (attachSearchSupplement(book, book) != null) return book;
       }
     } catch (_) {
-      // Jacket failure is not a search failure.
+      // Supplement failure is not a search failure.
     }
     return null;
   }

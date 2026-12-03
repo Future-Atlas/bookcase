@@ -143,7 +143,7 @@ void main() {
     expect(calls, [query]);
   });
 
-  test('display is not blocked by cover lookup and metadata remains NDL', () async {
+  test('display is not blocked by supplement lookup and core metadata remains NDL', () async {
     final waiting = Completer<Book?>();
     final received = <Book>[];
     final shown = <Book>[];
@@ -170,6 +170,8 @@ void main() {
     expect(received, isEmpty);
     waiting.complete(original.copyWith(
       title: 'Rakuten title', author: 'other author', itemPrice: 999,
+      catalogSource: 'rakuten', description: '楽天の内容紹介',
+      ratingAvg: 4.5, reviewCount: 12,
       coverUrl: 'https://thumbnail.image.rakuten.co.jp/book.jpg',
       coverSource: 'rakuten',
       coverAttributionUrl: 'https://books.rakuten.co.jp/rb/123/',
@@ -180,6 +182,11 @@ void main() {
     expect(received.single.itemPrice, original.itemPrice);
     expect(received.single.catalogSource, 'ndl');
     expect(received.single.coverSource, 'rakuten');
+    expect(received.single.description, '楽天の内容紹介');
+    expect(received.single.descriptionFromRakuten, isTrue);
+    expect(received.single.ratingAvg, 4.5);
+    expect(received.single.reviewCount, 12);
+    expect(received.single.rakutenSupplementUrl, 'https://books.rakuten.co.jp/rb/123/');
   });
 
   test('fresh verified Rakuten artwork is reused immediately without changing NDL metadata', () async {
@@ -187,6 +194,7 @@ void main() {
     final original = candidate(1, title: '羅生門', isbn: isbn);
     final rakuten = original.copyWith(
       title: 'Other metadata',
+      description: 'Cached synopsis', ratingAvg: 4.2, reviewCount: 7,
       catalogSource: 'rakuten',
       catalogFetchedAt: DateTime.now().toUtc(),
       coverSource: 'rakuten',
@@ -196,7 +204,8 @@ void main() {
     RakutenApi.rememberSearchCover(rakuten);
     // Older, missing or unverified artwork cannot overwrite the cache.
     RakutenApi.rememberSearchCover(rakuten.copyWith(
-      coverUrl: '', catalogFetchedAt: DateTime.now().toUtc(),
+      coverUrl: '', description: '', ratingAvg: 0, reviewCount: 0,
+      catalogFetchedAt: DateTime.now().toUtc(),
     ));
     RakutenApi.rememberSearchCover(rakuten.copyWith(
       coverUrl: 'https://thumbnail.image.rakuten.co.jp/old.jpg',
@@ -213,7 +222,58 @@ void main() {
     expect(shown.single.coverUrl, rakuten.coverUrl);
     expect(shown.single.title, original.title);
     expect(shown.single.catalogSource, 'ndl');
+    expect(shown.single.description, 'Cached synopsis');
+    expect(shown.single.ratingAvg, 4.2);
+    expect(shown.single.reviewCount, 7);
     expect(lateCovers, isEmpty);
+  });
+
+  test('caption and review aggregates are accepted without an image', () async {
+    final original = candidate(1, isbn: '9784065281499').copyWith(description: 'NDL note');
+    final product = original.copyWith(
+      catalogSource: 'rakuten', title: 'Different title',
+      description: '楽天のあらすじ', ratingAvg: 4.7, reviewCount: 9,
+      coverAttributionUrl: 'https://books.rakuten.co.jp/rb/456/',
+    );
+    final received = <Book>[];
+    final calls = <String>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (_, __, ___, ____, _____) async => batch([original]),
+      searchCoverFetcher: (isbn) async { calls.add(isbn); return product; },
+    );
+    await repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) {}, onCover: received.add);
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, [original.isbn]);
+    expect(received.single.coverUrl, isEmpty);
+    expect(received.single.title, original.title);
+    expect(received.single.description, product.description);
+    expect(received.single.ratingAvg, 4.7);
+    expect(received.single.reviewCount, 9);
+    expect(received.single.rakutenSupplementUrl, product.coverAttributionUrl);
+  });
+
+  test('missing fields and wrong editions never replace or fabricate metadata', () {
+    final original = candidate(1, isbn: '9784065281499').copyWith(description: 'NDL note');
+    final product = original.copyWith(
+      catalogSource: 'rakuten', description: ' ',
+      ratingAvg: 0, reviewCount: 0,
+      coverSource: 'rakuten',
+      coverUrl: 'https://thumbnail.image.rakuten.co.jp/book.jpg',
+      coverAttributionUrl: 'https://books.rakuten.co.jp/rb/123/',
+    );
+    final supplemented = RakutenApi.attachSearchSupplement(original, product)!;
+    expect(supplemented.description, 'NDL note');
+    expect(supplemented.descriptionFromRakuten, isFalse);
+    expect(supplemented.hasReviewRating, isFalse);
+    expect(supplemented.reviewCount, 0);
+    expect(RakutenApi.attachSearchSupplement(original,
+        product.copyWith(isbn: '9784101010014')), isNull);
+    expect(RakutenApi.attachSearchSupplement(original,
+        product.copyWith(coverAttributionUrl: 'https://example.com/')), isNull);
+    expect(RakutenApi.attachSearchSupplement(original,
+        product.copyWith(ratingAvg: double.nan, reviewCount: 8))!.hasReviewRating, isFalse);
   });
 
   test('missing and wrong ISBN jackets never replace the NDL book', () async {
