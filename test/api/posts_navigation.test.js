@@ -49,11 +49,21 @@ test("home CTA uses タイムラインを見る and routes to the existing publi
     home,
     /if \(widget\.timelineOnly\)[\s\S]*?_buildTimeline\(\s*height: constraints\.maxHeight,\s*embedded: false,/,
   );
-  assert.doesNotMatch(home, /_buildTimeline\(\),/);
+  assert.match(home, /sectionHeading: true[\s\S]*?_buildTimeline\(\),[\s\S]*?PublicPostsLink\(/);
+  assert.match(home, /showHomeTimeline: widget\.initialGenre == null/);
   const controller = read("lib/controllers/book_list_controller.dart");
-  assert.equal((controller.match(/await _loadTimeline\(\)/g) || []).length, 1);
-  assert.doesNotMatch(controller, /_loadTimeline\(\),/);
   assert.match(controller, /if \(_timelineOnly\) \{[\s\S]*?await _loadTimeline\(\);\s*return;/);
+  assert.match(controller, /final timelineLoad = _showHomeTimeline\s*\? _loadTimeline\(\)/);
+  assert.match(controller, /fetchTimelinePosts\(homePreview: !_timelineOnly\)/);
+  assert.match(controller, /fetchRepliesForPosts\(\s*posts\.map\(/);
+  assert.match(controller, /timelinePosts = posts;\s*timelineReplies = replies;/);
+  const service = read("lib/services/supabase_service.dart");
+  const preview = service.slice(service.indexOf("static const homeTimelinePreviewLimit"), service.indexOf("Future<List<Post>> fetchPostsForBook"));
+  assert.match(preview, /homeTimelinePreviewLimit = 5/);
+  assert.match(preview, /homeTimelinePreviewCandidateLimit = 30/);
+  assert.match(preview, /_filterPostsForCurrentViewer\(enriched\)[\s\S]*?_arrangeTimelinePosts\(visible\)[\s\S]*?ranked\.take\(homeTimelinePreviewLimit\)/);
+  assert.equal((preview.match(/query\.limit\(homeTimelinePreviewCandidateLimit\)/g) || []).length, 2);
+  assert.match(home, /!embedded && kIsWeb && timelineAdDisplayReady/);
   assert.match(home, /if \(!embedded\) \{\s*return SizedBox\(/);
   // No extra login or authentication requirement is introduced by the shortcut.
   assert.doesNotMatch(link, /isAuthenticated|login|token|authGate/);
