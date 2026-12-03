@@ -81,7 +81,7 @@ BEGIN
   END IF;
   IF (p_method IS NULL) <> (p_path IS NULL)
     OR (p_method IS NOT NULL AND (p_method NOT IN ('POST','PUT','PATCH','DELETE')
-      OR p_path !~ '^/(rpc/)?[a-zA-Z0-9_]+$')) THEN
+      OR p_path !~ '^/((rpc/)?[a-zA-Z0-9_]+|functions/[a-z0-9-]+)$')) THEN
     RAISE EXCEPTION 'invalid_operation' USING ERRCODE='22023';
   END IF;
   -- Lock the actual auth session before creating state; prevent a concurrent
@@ -130,30 +130,37 @@ GRANT EXECUTE ON FUNCTION public.observe_session_network(uuid,uuid,text,text,tex
 
 -- The trusted edge grant is never returned to the browser. It is scoped to
 -- the authenticated session and operation; it expires even on a failed request.
+CREATE FUNCTION session_security.read_only_rpc(p_path text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT p_path LIKE '/rpc/%' AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.proname=substring(p_path from 6)
+      AND p.provolatile IN ('s','i')
+  ) AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.proname=substring(p_path from 6) AND p.provolatile='v'
+  );
+$$;
+REVOKE ALL ON FUNCTION session_security.read_only_rpc(text) FROM PUBLIC, anon, authenticated;
+
 CREATE FUNCTION session_security.authorized_operation(
   p_user uuid,p_session uuid,p_method text,p_path text,p_grant text,p_aal text
 ) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   SELECT session_security.live_session(p_user,p_session)
     AND (
       NOT coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false)
+      -- PostgREST runs STABLE/IMMUTABLE RPCs in read-only transactions.
+      OR session_security.read_only_rpc(p_path)
       OR (
         EXISTS (SELECT 1 FROM session_security.operation_grants g
           WHERE g.session_id=p_session AND g.method=p_method AND g.path=p_path
             AND g.grant_id::text=p_grant AND g.expires_at>now())
         AND (
-          p_aal='aal2'
+          coalesce(p_aal,'')='aal2'
           OR NOT EXISTS (SELECT 1 FROM auth.mfa_factors f WHERE f.user_id=p_user AND f.status='verified')
-          -- Legal consent must work before the onboarding MFA screen.
           OR (p_method='POST' AND p_path='/legal_consents')
-          -- Allow only RPCs with no volatile overload before the MFA screen.
-          OR (p_path LIKE '/rpc/%' AND EXISTS (
-            SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname='public' AND p.proname=substring(p_path from 6)
-              AND p.provolatile IN ('s','i')
-          ) AND NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname='public' AND p.proname=substring(p_path from 6) AND p.provolatile='v'
-          ))
+          -- This endpoint has its own TOTP verification and recovery checks.
+          OR (p_method='POST' AND p_path='/functions/totp-recovery')
         )
       )
     );
@@ -161,6 +168,15 @@ $$;
 REVOKE ALL ON FUNCTION session_security.authorized_operation(uuid,uuid,text,text,text,text)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION session_security.authorized_operation(uuid,uuid,text,text,text,text) TO service_role;
+
+CREATE FUNCTION public.authorize_session_operation(
+  p_user uuid,p_session uuid,p_method text,p_path text,p_grant text,p_aal text
+) RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $$
+  SELECT session_security.authorized_operation(p_user,p_session,p_method,p_path,p_grant,p_aal);
+$$;
+REVOKE ALL ON FUNCTION public.authorize_session_operation(uuid,uuid,text,text,text,text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.authorize_session_operation(uuid,uuid,text,text,text,text) TO service_role;
 
 CREATE FUNCTION session_security.pre_request()
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
@@ -180,8 +196,8 @@ BEGIN
     RAISE EXCEPTION 'session_revoked' USING ERRCODE='42501';
   END IF;
   IF path LIKE '/rest/v1/%' THEN path:=substring(path from 9); END IF;
-  IF method IN ('POST','PUT','PATCH','DELETE') AND NOT session_security.authorized_operation(
-      auth.uid(),session_id,method,path,headers->>'x-sharemarium-operation-grant',claims->>'aal') THEN
+  IF method IN ('POST','PUT','PATCH','DELETE') AND NOT coalesce(session_security.authorized_operation(
+      auth.uid(),session_id,method,path,headers->>'x-sharemarium-operation-grant',claims->>'aal'),false) THEN
     RAISE EXCEPTION 'session_verification_required' USING ERRCODE='42501';
   END IF;
 END;
