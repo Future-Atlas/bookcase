@@ -961,6 +961,9 @@ class BookRepository {
 /// A search owns its own provider cursors and spare candidates. Changing
 /// input discards the session rather than allowing old requests to mutate it.
 class BookSearchSession {
+  static const _candidateWindow = 50;
+  static const _maxSourceResults = 500;
+
   BookSearchSession._(this._repository, this.query, this.target) {
     if (query.isEmpty ||
         BookRepository._normalizeForSearch(query).isEmpty ||
@@ -1059,8 +1062,10 @@ class BookSearchSession {
     }
   }
 
-  /// Hold up to 500 NDL results per request in memory. Publish ten books
-  /// at a time and fetch optional Rakuten data only after publication.
+  /// Fetch at most 50 NDL candidates at a time, retain unused results, and
+  /// request the next raw window only when the pending queue cannot fill a
+  /// display page. Publish ten books at a time by default and fetch optional
+  /// Rakuten data only after publication.
   Future<BookSearchBatch> loadNext({
     int count = 10,
     required bool Function() isCancelled,
@@ -1105,7 +1110,7 @@ class BookSearchSession {
         }
         try {
           final field = source.field;
-          final size = 501 - source.position;
+          final size = min(_candidateWindow, _maxSourceResults + 1 - source.position);
           final injected = _repository.fieldFetcher;
           final result = injected != null
               ? await injected(field, source.term, source.provider,
@@ -1122,7 +1127,8 @@ class BookSearchSession {
           }
           if (isCancelled()) break;
           source.position += result.rawCount;
-          if (result.hasMore && result.rawCount > 0 && source.position <= 500) {
+          if (result.hasMore && result.rawCount > 0 &&
+              source.position <= _maxSourceResults) {
             _sources.addLast(source);
           }
           // NDL is responsible for matching the requested field and ordering

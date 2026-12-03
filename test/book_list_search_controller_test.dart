@@ -31,7 +31,7 @@ void main() {
     final repository = BookRepository(
       rakutenBookEnricher: (books) async => books,
       fieldFetcher: (field, term, provider, start, count) {
-        expect(count, 500);
+        expect(count, 50);
         calls.add(term);
         if (term == '鬼') return first.future;
         return Future.value(books('NDL result'));

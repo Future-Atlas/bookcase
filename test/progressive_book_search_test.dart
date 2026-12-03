@@ -19,7 +19,7 @@ NdlSearchBatch batch(List<Book> books) =>
     NdlSearchBatch(books: books, rawCount: books.length, hasMore: false);
 
 void main() {
-  test('NDL requests 500 candidates first, preserves provider order, retains unused books', () async {
+  test('NDL requests 50 candidates first, preserves provider order, retains unused books', () async {
     final calls = <String>[];
     final repo = BookRepository(
       stagingRakuten: true,
@@ -31,11 +31,11 @@ void main() {
         expect(field, BookSearchField.title);
         expect(provider, NdlApi.interactiveCatalog);
         expect(start, 1);
-        expect(count, 500);
+        expect(count, 50);
         calls.add(term);
         return batch([
-          ...List.generate(499, (i) => candidate(i, title: '村上春樹 $i')),
-          candidate(499, title: '村上'),
+          ...List.generate(49, (i) => candidate(i, title: '村上春樹 $i')),
+          candidate(49, title: '村上'),
         ]);
       },
     );
@@ -49,6 +49,67 @@ void main() {
     expect(second.books.first.id, 'book-10');
     expect([...first.books, ...second.books].map((b) => b.id).toSet().length, 20);
     expect(calls, ['村上']);
+  });
+
+  test('fetches the next 50 candidates only after the previous window is consumed', () async {
+    final requests = <(int, int)>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        expect(field, BookSearchField.title);
+        expect(term, '村上');
+        expect(provider, NdlApi.interactiveCatalog);
+        expect(count, 50);
+        requests.add((start, count));
+        return NdlSearchBatch(
+          books: List.generate(count, (i) => candidate(start - 1 + i)),
+          rawCount: count,
+          hasMore: start == 1,
+        );
+      },
+    );
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
+    final displayed = <Book>[];
+    for (var page = 0; page < 5; page++) {
+      final result = await session.loadNext(
+        isCancelled: () => false, onBooks: displayed.addAll,
+      );
+      expect(result.books.map((b) => b.id),
+          List.generate(10, (i) => 'book-${page * 10 + i}'));
+      expect(result.hasMore, isTrue);
+      expect(requests, [(1, 50)]);
+    }
+    final sixth = await session.loadNext(
+      isCancelled: () => false, onBooks: displayed.addAll,
+    );
+    expect(requests, [(1, 50), (51, 50)]);
+    expect(sixth.books.map((b) => b.id),
+        List.generate(10, (i) => 'book-${50 + i}'));
+    expect(displayed.map((b) => b.id).toSet().length, 60);
+  });
+
+  test('raw offset advances past filtered records and never requests beyond 500', () async {
+    final requests = <(int, int)>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        requests.add((start, count));
+        final rawCount = start == 1 ? 23 : count;
+        // No usable books in these windows, but raw records still occupy
+        // OpenSearch slots. Force the final request to have fewer than 50.
+        return NdlSearchBatch(books: const [], rawCount: rawCount, hasMore: true);
+      },
+    );
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
+    final result = await session.loadNext(
+      isCancelled: () => false, onBooks: (_) {},
+    );
+    expect(requests.first, (1, 50));
+    expect(requests[1], (24, 50));
+    expect(requests.last, (474, 27));
+    expect(requests.every((r) => r.$2 <= 50 && r.$1 + r.$2 <= 501), isTrue);
+    expect(result.books, isEmpty);
+    expect(result.hasMore, isFalse);
   });
 
   test('explicit targets pass the chosen field to NDL without local metadata filtering', () async {
@@ -83,14 +144,14 @@ void main() {
     expect(RakutenApi.buildKanaSearchKeywordVariants('蜘蛛の糸'), ['蜘蛛の糸']);
   });
 
-  test('alternate kana queried only when first 500-window cannot fill ten', () async {
+  test('alternate kana queried only when first 50-candidate window cannot fill ten', () async {
     final calls = <String>[];
     final repo = BookRepository(
       rakutenBookEnricher: (books) async => books,
       fieldFetcher: (field, term, provider, start, count) async {
         expect(field, BookSearchField.title);
         expect(provider, NdlApi.interactiveCatalog);
-        expect(count, 500);
+        expect(count, 50);
         calls.add(term);
         return term == 'なると'
             ? batch([candidate(0, title: '大人になると')])
@@ -112,7 +173,7 @@ void main() {
       rakutenBookEnricher: (books) async => books,
       fieldFetcher: (field, term, provider, start, count) async {
         expect(field, BookSearchField.title);
-        expect(count, 500);
+        expect(count, 50);
         calls.add(term);
         if (term == query) return empty;
         expect(term, 'ストーリーの');
