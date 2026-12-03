@@ -36,13 +36,21 @@ devices remain usable. Do not re-enable the old client-supplied IP RPC.
 
 ## Before merging or deploying
 
-The current draft SQL is deliberately kept in supabase/migration_drafts until
-the existing validation workflow runs **supabase migration new
-session_network_guard** and prints its generated filename. Commit the
-validated SQL under that exact CLI-generated migration path and remove the
-temporary generation step/draft source before marking the PR ready. Never
-merge the draft with a missing migration. CI must test both the new SQL and
-Flutter/Worker regressions.
+Supabase CLI generated `20261203052139_session_network_guard.sql` in
+validation run 47041984969. The candidate passed all 438 local database
+assertions and is now committed under that exact migration path. The
+temporary generation step has been removed. CI must revalidate the committed
+migration and Flutter/Worker regressions before merging.
+
+The agreed security policy combines existing login TOTP, the existing
+privacy-password RPCs for private account information and recovery, and
+the new session guard. Preserve their current checks; do not introduce
+another user-facing password or an additional custom email-change workflow.
+Sharemarium does not expose an email-change UI. Verify the hosted Supabase
+Secure Email Change setting and password-change protections; the local
+double_confirm_changes setting is not proof of the hosted configuration.
+Custom IP-change email notification is deferred in favor of the existing
+app notification system.
 
 ## Staging first; production requires separate approval
 

@@ -34,14 +34,6 @@ jobs:
           test -f supabase/config.toml
           test -f supabase/seed.sql
 
-      - name: Generate session guard migration candidate with Supabase CLI
-        run: |
-          supabase migration new session_network_guard
-          migration="$(find supabase/migrations -name '*_session_network_guard.sql' -type f)"
-          test -n "$migration"
-          cp supabase/migration_drafts/session_network_guard.sql "$migration"
-          echo "GENERATED_SESSION_GUARD_MIGRATION=$migration"
-
       - name: Start local Supabase services
         run: supabase start
 
