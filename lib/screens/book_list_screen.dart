@@ -92,7 +92,11 @@ class _BookListScreenState extends State<BookListScreen> {
   void initState() {
     super.initState();
     _controller = BookListController();
-    _controller.initialize(context, timelineOnly: widget.timelineOnly);
+    _controller.initialize(
+      context,
+      timelineOnly: widget.timelineOnly,
+      showHomeTimeline: widget.initialGenre == null,
+    );
     if (widget.initialBookId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openInitialBook());
     }
@@ -1078,6 +1082,17 @@ class _BookListScreenState extends State<BookListScreen> {
                                             ),
                                       ),
                                     ),
+                                    _buildTimeline(),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: PublicPostsLink(
+                                        foregroundColor:
+                                            ProfilePageColors.colorFor(
+                                              context.watch<SupabaseService>()
+                                                  .activePageColorKey,
+                                            ),
+                                      ),
+                                    ),
                                   ],
                                 ],
                                 _buildFooter(),
@@ -1679,15 +1694,17 @@ class _BookListScreenState extends State<BookListScreen> {
             child: Center(
               child: Column(
                 children: [
-                  const Text(
-                    '書籍データを取得できませんでした。通信状況を確認して再試行してください。',
+                  Text(
+                    results.isEmpty
+                        ? '書籍データを取得できませんでした。通信状況を確認して再試行してください。'
+                        : '追加の書籍データを取得できませんでした。表示中の候補以外も探す場合は再試行してください。',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
                     onPressed: _controller.retrySearchBooks,
                     icon: const Icon(Icons.refresh),
-                    label: const Text('検索を再試行'),
+                    label: Text(results.isEmpty ? '検索を再試行' : '追加の検索を再試行'),
                   ),
                 ],
               ),
@@ -1725,8 +1742,14 @@ class _BookListScreenState extends State<BookListScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('書誌情報：国立国会図書館サーチ／書影：楽天ブックス',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
               BookSearchResults(books: results, onTap: _showBookDetailDialog),
               if (!_controller.isSearching &&
+                  !_controller.searchTemporarilyUnavailable &&
                   _controller.canLoadMoreSearchResults)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
@@ -1868,7 +1891,9 @@ class _BookListScreenState extends State<BookListScreen> {
     final postCount = _controller.timelinePosts.length;
     // Genre separators use slots 0 and 1. Subsequent timeline ads receive
     // their own indices starting at 2, with no arbitrary page-wide cap.
-    final adSlots = kIsWeb && timelineAdDisplayReady
+    // The dedicated timeline retains its ads. A five-post Home preview
+    // does not mount another set of the same timeline ad slot IDs.
+    final adSlots = !embedded && kIsWeb && timelineAdDisplayReady
         ? timelineAdSlotCount(postCount)
         : 0;
 

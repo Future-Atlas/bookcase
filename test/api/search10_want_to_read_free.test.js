@@ -14,9 +14,12 @@ test('all book search surfaces request ten results with paging', () => {
 
   assert.match(repo, /String query, \{int page = 1, int count = 10\}/);
   const progressive = repo.slice(repo.indexOf('class BookSearchSession'), repo.indexOf('class _ProgressiveSource'));
-  assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority/);
+  assert.doesNotMatch(progressive, /rankSearchResults|searchFieldPriority|_rankSelectedField|matchesSearchQuery|\.sort\(/);
   assert.match(progressive, /_pending\.addAll\(matches\)/);
-  assert.match(progressive, /target: target/);
+  assert.match(progressive, /result\.books\.where\(\(book\) => _seen\.add\(_key\(book\)\)\)/);
+  assert.match(progressive, /final selected = target\.field/);
+  assert.match(progressive, /buildKanaSearchKeywordVariants\(query\)/);
+  assert.match(progressive, /buildSearchKeywordVariants\(term\)/);
   assert.match(home, /count: 10,/);
   assert.match(home, /session\.loadNext\(\s*count: 10,/);
   assert.match(profile, /session\.loadNext\(\s*count: 10,/);
@@ -25,6 +28,11 @@ test('all book search surfaces request ten results with paging', () => {
   assert.match(profile, /さらに10件読み込む/);
   assert.match(home, /target: bookSearchTarget/);
   assert.match(profile, /target: _searchTarget/);
+  assert.match(home, /LatestBookSearchQueue\(\)/);
+  assert.match(profile, /LatestBookSearchQueue\(\)/);
+  assert.doesNotMatch(home, /_matchingLoadedBooks|excludeAlreadyShown/);
+  assert.match(progressive, /cachedSearchCoverByIsbn\(book\.isbn\)/);
+  assert.match(read('lib/screens/book_list_screen.dart'), /追加の書籍データを取得できませんでした/);
   assert.match(read('lib/screens/book_list_screen.dart'), /BookSearchTargetButton\(/);
   assert.match(profile, /BookSearchTargetButton\(/);
 });

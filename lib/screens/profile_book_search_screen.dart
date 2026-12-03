@@ -7,6 +7,7 @@ import '../models/book.dart';
 import '../widgets/book_cover_image.dart';
 import '../widgets/book_search_target_button.dart';
 import '../repositories/book_repository.dart';
+import '../utils/latest_book_search_queue.dart';
 import '../services/supabase_service.dart';
 import '../widgets/post_composer_dialog.dart';
 import '../widgets/book_action_label.dart';
@@ -35,6 +36,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   bool _searchUnavailable = false;
   BookSearchSession? _activeSearch;
   int _searchGeneration = 0;
+  final _bookSearchQueue = LatestBookSearchQueue();
   final Map<String, Future<bool>> _readStatusFutures = {};
   final Map<String, Future<bool>> _wantedStatusFutures = {};
 
@@ -47,6 +49,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   @override
   void dispose() {
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     _searchController
       ..removeListener(_scheduleSearch)
       ..dispose();
@@ -62,6 +65,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     _wasComposing = composing;
     // Invalidate any outstanding page immediately when input changes.
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     if (composing) {
       setState(() {
         _results = [];
@@ -86,13 +90,14 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       });
       return;
     }
-    unawaited(_search(query));
+    _startSearch(query);
   }
 
   void _setSearchTarget(BookSearchTarget target) {
     if (_searchTarget == target) return;
     setState(() => _searchTarget = target);
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     final query = _searchController.text.trim();
     if (query.isEmpty || _wasComposing) {
       setState(() {
@@ -106,10 +111,10 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       });
       return;
     }
-    unawaited(_search(query));
+    _startSearch(query);
   }
 
-  Future<void> _search(String query) async {
+  void _startSearch(String query) {
     final generation = ++_searchGeneration;
     setState(() {
       _results = [];
@@ -120,6 +125,11 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       _activeSearch = null;
       _hasSearched = true;
     });
+    unawaited(_bookSearchQueue.submit(() => _search(query, generation)));
+  }
+
+  Future<void> _search(String query, int generation) async {
+    if (!mounted || generation != _searchGeneration) return;
     try {
       final service = Provider.of<SupabaseService>(context, listen: false);
       final allowAdultContent = await service.canViewAdultContent();
@@ -135,6 +145,12 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
         onBooks: (books) {
           if (!mounted || generation != _searchGeneration) return;
           setState(() => _results.addAll(books));
+        },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
         },
       );
       if (!mounted || generation != _searchGeneration) return;
@@ -158,6 +174,11 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     if (session == null || !_hasMore || _isSearching || _isLoadingMore) return;
     final generation = _searchGeneration;
     setState(() => _isLoadingMore = true);
+    await _bookSearchQueue.submit(() => _loadMorePage(session, generation));
+  }
+
+  Future<void> _loadMorePage(BookSearchSession session, int generation) async {
+    if (!mounted || generation != _searchGeneration) return;
     try {
       final batch = await session.loadNext(
         count: 10,
@@ -165,6 +186,12 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
         onBooks: (books) {
           if (!mounted || generation != _searchGeneration) return;
           setState(() => _results.addAll(books));
+        },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
         },
       );
       if (!mounted || generation != _searchGeneration) return;
@@ -191,7 +218,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   void _retryFailedPage() {
     if (!_searchUnavailable || _isSearching || _isLoadingMore) return;
     if (_activeSearch == null) {
-      _search(_searchController.text.trim());
+      _startSearch(_searchController.text.trim());
       return;
     }
     // Keep the existing results and repeat the page that did not load.
@@ -368,7 +395,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                   ? _retryFailedPage
                   : _loadMore,
               icon: Icon(_searchUnavailable ? Icons.refresh : Icons.expand_more),
-              label: Text(_searchUnavailable ? '再試行' : 'さらに10件読み込む'),
+              label: Text(_searchUnavailable ? '追加の書籍を再試行' : 'さらに10件読み込む'),
             ),
           );
         }
@@ -385,7 +412,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                   width: 72,
                   height: 104,
                   color: Colors.grey[300],
-                  child: BookCoverImage(book: book),
+                  child: BookCoverImage(book: book, rakutenSearchOnly: true),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -412,7 +439,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                           fontSize: 12,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 4),
+                      const Text('書誌情報：国立国会図書館サーチ', style: TextStyle(fontSize: 10, color: Colors.black54)),
+                      const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [

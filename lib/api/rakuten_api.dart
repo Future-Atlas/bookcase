@@ -209,6 +209,137 @@ class RakutenApi {
     }
   }
 
+  /// Canonical ISBN for exact jacket matching, including ISBN-10 conversion.
+  static String? searchCoverIsbn(String value) {
+    final digits = value.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+    if (RegExp(r'^\d{9}[\dX]$').hasMatch(digits)) {
+      var check = 0;
+      for (var i = 0; i < 10; i++) {
+        check += (digits[i] == 'X' ? 10 : int.parse(digits[i])) * (10 - i);
+      }
+      if (check % 11 != 0) return null;
+      final body = '978' + digits.substring(0, 9);
+      var sum = 0;
+      for (var i = 0; i < body.length; i++) {
+        sum += int.parse(body[i]) * (i.isEven ? 1 : 3);
+      }
+      return body + ((10 - sum % 10) % 10).toString();
+    }
+    if (!RegExp(r'^97[89]\d{10}$').hasMatch(digits)) return null;
+    var sum = 0;
+    for (var i = 0; i < digits.length; i++) {
+      sum += int.parse(digits[i]) * (i.isEven ? 1 : 3);
+    }
+    return sum % 10 == 0 ? digits : null;
+  }
+
+  static Uri? searchCoverProductUri(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.scheme != 'https' ||
+        uri.host != 'books.rakuten.co.jp' || uri.userInfo.isNotEmpty ||
+        uri.hasPort || !RegExp(r'^/rb/\d+/?$').hasMatch(uri.path)) {
+      return null;
+    }
+    return uri;
+  }
+
+  /// Copy only the exact edition's jacket and corresponding product link.
+  static Book? attachSearchCover(Book ndl, Book rakuten) {
+    final isbn = searchCoverIsbn(ndl.isbn);
+    final cover = Uri.tryParse(rakuten.coverUrl);
+    final product = searchCoverProductUri(rakuten.coverAttributionUrl);
+    if (isbn == null || isbn != searchCoverIsbn(rakuten.isbn) ||
+        rakuten.coverSource != 'rakuten' || cover == null ||
+        cover.scheme != 'https' || cover.userInfo.isNotEmpty || cover.hasPort ||
+        !const {'thumbnail.image.rakuten.co.jp', 'image.rakuten.co.jp'}
+            .contains(cover.host) || product == null) {
+      return null;
+    }
+    return ndl.copyWith(
+      coverUrl: rakuten.coverUrl,
+      coverSource: 'rakuten',
+      coverAttributionUrl: product.toString(),
+    );
+  }
+
+  static final _searchCovers = <String, ({Book book, DateTime expiresAt})>{};
+  static final _searchCoverInFlight = <String, Future<Book?>>{};
+
+  /// Read only fresh, verified Rakuten artwork. The original bibliographic
+  /// record remains NDL-owned.
+  static Book? cachedSearchCoverByIsbn(String value) {
+    final isbn = searchCoverIsbn(value);
+    if (isbn == null) return null;
+    final cached = _searchCovers[isbn];
+    if (cached != null && cached.expiresAt.isAfter(DateTime.now().toUtc())) {
+      return cached.book;
+    }
+    _searchCovers.remove(isbn);
+    return null;
+  }
+
+  /// Reuse artwork already returned by Rakuten (e.g. Home genre cards).
+  /// Use the original fetch time; reading a cache never extends its lifetime.
+  static void rememberSearchCover(Book book) {
+    final isbn = searchCoverIsbn(book.isbn);
+    final fetched = book.catalogFetchedAt;
+    if (isbn == null || fetched == null || book.catalogSource != 'rakuten' ||
+        attachSearchCover(book, book) == null) return;
+    final expires = fetched.add(const Duration(minutes: 5));
+    if (!expires.isAfter(DateTime.now().toUtc())) return;
+    final previous = _searchCovers[isbn];
+    if (previous != null && previous.expiresAt.isAfter(expires)) return;
+    if (_searchCovers.length >= 120 && !_searchCovers.containsKey(isbn)) {
+      _searchCovers.remove(_searchCovers.keys.first);
+    }
+    _searchCovers[isbn] = (book: book, expiresAt: expires);
+  }
+
+  static Future<Book?> fetchSearchCoverByIsbn(String value) async {
+    final isbn = searchCoverIsbn(value);
+    if (isbn == null) return null;
+    final cached = cachedSearchCoverByIsbn(isbn);
+    if (cached != null) return cached;
+    if (!_canRequestRakuten()) return null;
+    final pending = _searchCoverInFlight[isbn];
+    if (pending != null) return pending;
+    final work = _requestSearchCover(isbn);
+    _searchCoverInFlight[isbn] = work;
+    try {
+      final found = await work;
+      if (found != null) rememberSearchCover(found);
+      return found;
+    } finally {
+      _searchCoverInFlight.remove(isbn);
+    }
+  }
+
+  static Future<Book?> _requestSearchCover(String isbn) async {
+    // One request per displayed ISBN. Missing jackets are acceptable;
+    // avoid repeated keyword/other endpoint searches.
+    final endpoint = isbn.startsWith('9784') ? 'book' : 'foreign';
+    try {
+      final response = await _requestRakuten(endpoint, {
+        'isbn': isbn, 'hits': '1', 'outOfStockFlag': '1',
+      }).timeout(const Duration(seconds: 15));
+      if (response == null || response.statusCode != 200) return null;
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      for (final entry in data['Items'] as List? ?? []) {
+        final item = entry['Item'];
+        if (item is! Map<String, dynamic>) continue;
+        if (searchCoverIsbn(item['isbn']?.toString() ?? '') != isbn) continue;
+        final product = searchCoverProductUri(item['itemUrl']?.toString() ?? '');
+        if (product == null) continue;
+        final book = _bookFromRakutenData(item, fallbackId: isbn, genre: '')
+            .copyWith(coverAttributionUrl: product.toString());
+        if (attachSearchCover(book, book) != null) return book;
+      }
+    } catch (_) {
+      // Jacket failure is not a search failure.
+    }
+    return null;
+  }
+
   static Future<Book?> fetchBookById(String bookId) async {
     if (bookId.trim().isEmpty || !_canRequestRakuten()) {
       return null;
@@ -395,7 +526,7 @@ class RakutenApi {
         ? rawItemPrice.toInt()
         : int.tryParse(rawItemPrice?.toString() ?? '') ?? 0;
 
-    return Book(
+    final book = Book(
       id: isbn.isNotEmpty ? isbn : (itemUrl.isNotEmpty ? itemUrl : fallbackId),
       title: title,
       author: author,
@@ -414,6 +545,13 @@ class RakutenApi {
       catalogSource: 'rakuten',
       catalogFetchedAt: DateTime.now().toUtc(),
     );
+    // No extra requests: the existing response already includes the exact
+    // product URL. Do not change the home card's metadata or cover policy.
+    final product = searchCoverProductUri(itemUrl);
+    if (product != null) {
+      rememberSearchCover(book.copyWith(coverAttributionUrl: product.toString()));
+    }
+    return book;
   }
 
   /// Resolve saved books by exact ISBN, never by an approximate title match.
