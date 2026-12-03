@@ -162,8 +162,11 @@ CREATE FUNCTION session_security.authorized_operation(
           OR NOT EXISTS (SELECT 1 FROM auth.mfa_factors f WHERE f.user_id=p_user AND f.status='verified')
           OR (p_method='POST' AND p_path='/legal_consents')
           -- This endpoint has its own TOTP verification and recovery checks.
-          OR (p_method='POST' AND p_path IN ('/functions/totp-recovery',
-            '/rpc/authorize_self_totp_reenrollment','/rpc/authorize_admin_totp_reset'))
+          OR (p_method='POST' AND p_path='/functions/totp-recovery')
+          OR (p_method='POST' AND p_path IN ('/rpc/authorize_self_totp_reenrollment','/rpc/authorize_admin_totp_reset')
+            AND EXISTS (SELECT 1 FROM session_security.operation_grants g
+              WHERE g.session_id=p_session AND g.path='/functions/totp-recovery'
+                AND g.method='POST' AND g.grant_id::text=p_grant AND g.expires_at>now()))
         )
       )
     );
