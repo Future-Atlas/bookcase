@@ -5,6 +5,16 @@ It uses Supabase for auth, database, storage, and Edge Functions. Cloudflare Wor
 is the primary hosting target for production and staging Flutter Web and SEO/API.
 Vercel remains available only through manual fallback deployment workflows.
 
+## Mandatory development workflow: test first
+
+All contributors, including AI agents, must follow the test-first policy in
+[AGENTS.md](AGENTS.md) before changing implementation. Inspect affected existing
+tests and add/update regression tests first, verify RED where applicable, then
+implement (GREEN), refactor, and run the relevant full suites and CI. Record
+actual test results and any missing verification in the pull request. Never
+bypass required checks. Pure documentation changes do not require runtime tests
+when behavior is unchanged.
+
 ## Current Scope
 
 - Production target: Web
