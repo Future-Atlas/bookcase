@@ -414,7 +414,11 @@ test("Flutter reserves and releases the provider bottom-popup height", () => {
   assert.match(html, /Math\.ceil\(Math\.max\(rect\.height, window\.innerHeight - rect\.top\)\)/);
   assert.match(wrapper, /BottomAdViewportInset/);
   assert.match(wrapper, /AnimatedPadding/);
-  assert.match(main, /builder: \(context, child\) => BottomAdViewportInset/);
+  // The global session-relogin layer wraps the existing Navigator and ad
+  // viewport inset; keep the inset applied to the actual app child.
+  assert.match(main, /builder: \(context, child\) => Consumer<SupabaseService>/);
+  assert.match(main, /BottomAdViewportInset\(child: child \?\? const SizedBox\.shrink\(\)\)/);
+  assert.match(main, /if \(notice != null\)\s*Positioned\.fill\(/);
 });
 
 test("ad-free members and entitlement errors never load SDK", async () => {
