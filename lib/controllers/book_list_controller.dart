@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/book.dart';
 import '../api/book_catalog_lookup.dart';
 import '../repositories/book_repository.dart';
+import '../utils/latest_book_search_queue.dart';
 import '../models/post.dart';
 import '../models/post_reply.dart';
 import '../models/social_models.dart';
@@ -12,6 +13,12 @@ import '../services/content_safety_service.dart';
 import '../services/supabase_service.dart';
 
 class BookListController extends ChangeNotifier {
+  BookListController({BookRepository? repository})
+      : _catalogRepository = repository ?? BookRepository() {
+    searchController.addListener(_onSearchChanged);
+  }
+
+  final _bookSearchQueue = LatestBookSearchQueue();
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
   Timer? _searchDebounce; // Only used for user/profile searches.
@@ -83,7 +90,7 @@ class BookListController extends ChangeNotifier {
   Map<String, List<PostReply>> timelineReplies = {};
   bool _allowAdultContent = false;
 
-  BookRepository _catalogRepository = BookRepository();
+  BookRepository _catalogRepository;
 
   BookRepository get _repository => _catalogRepository;
 
@@ -136,13 +143,13 @@ class BookListController extends ChangeNotifier {
   void initialize(BuildContext context, {bool timelineOnly = false}) {
     _timelineOnly = timelineOnly;
     _loadData(context);
-    searchController.addListener(_onSearchChanged);
   }
 
   @override
   void dispose() {
     _disposed = true;
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     _featuredLookupGeneration++;
     searchController.removeListener(_onSearchChanged);
     _searchDebounce?.cancel();
@@ -159,6 +166,7 @@ class BookListController extends ChangeNotifier {
     if (query == searchQuery && composing == _searchWasComposing) return;
     _searchWasComposing = composing;
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     _searchDebounce?.cancel();
     searchQuery = query;
 
@@ -192,6 +200,13 @@ class BookListController extends ChangeNotifier {
 
     searchTemporarilyUnavailable = false;
     isSearching = true;
+    if (!userSearchMode) {
+      _bookSearchSession = null;
+      searchResults = [];
+      _searchResultIds.clear();
+      hasMoreSearch = false;
+      searchPage = 1;
+    }
     notifyListeners();
 
     if (userSearchMode) {
@@ -207,8 +222,21 @@ class BookListController extends ChangeNotifier {
     if (userSearchMode) {
       unawaited(_searchUsers());
     } else {
-      unawaited(_searchBooks(reset: true));
+      unawaited(_queueBookSearch(reset: true));
     }
+  }
+
+  Future<void> _queueBookSearch({required bool reset}) {
+    final generation = _searchGeneration;
+    if (reset) {
+      isSearching = true;
+      notifyListeners();
+    }
+    return _bookSearchQueue.submit(() async {
+      if (_disposed || generation != _searchGeneration || userSearchMode ||
+          searchQuery.isEmpty || isComposingSearchInput(searchController.value)) return;
+      await _searchBooks(reset: reset);
+    });
   }
 
   // Book input already starts immediately. Enter may retry a failed search;
@@ -239,6 +267,7 @@ class BookListController extends ChangeNotifier {
     }
     // A target change starts a fresh search even for the same text.
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     _searchDebounce?.cancel();
     _bookSearchSession = null;
     searchResults = [];
@@ -257,6 +286,7 @@ class BookListController extends ChangeNotifier {
   void setUserSearchMode(bool enabled) {
     if (userSearchMode == enabled) return;
     _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     userSearchMode = enabled;
     _bookSearchSession = null;
     _searchDebounce?.cancel();
@@ -388,14 +418,14 @@ class BookListController extends ChangeNotifier {
     if (searchQuery.isEmpty || userSearchMode || isSearching ||
         isComposingSearchInput(searchController.value)) return;
     // A failed load-more should NOT throw away the already displayed books.
-    await _searchBooks(reset: _bookSearchSession == null);
+    await _queueBookSearch(reset: _bookSearchSession == null);
   }
 
   Future<void> loadMoreSearchResults() async {
     if (userSearchMode || searchQuery.isEmpty || isSearching ||
         isComposingSearchInput(searchController.value)) return;
     if (!hasMoreSearch || _bookSearchSession == null) return;
-    await _searchBooks(reset: false);
+    await _queueBookSearch(reset: false);
   }
 
   // Curated ISBN, title and order are durable; provider artwork and synopsis
@@ -481,6 +511,7 @@ class BookListController extends ChangeNotifier {
       // Discard a search created under the previous visibility permissions.
       if (!userSearchMode && searchQuery.isNotEmpty) {
         _searchGeneration++;
+        _bookSearchQueue.cancelPending();
         _bookSearchSession = null;
         searchResults = [];
         _searchResultIds.clear();
