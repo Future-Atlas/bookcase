@@ -182,6 +182,40 @@ void main() {
     expect(received.single.coverSource, 'rakuten');
   });
 
+  test('fresh verified Rakuten artwork is reused immediately without changing NDL metadata', () async {
+    const isbn = '9784101010014';
+    final original = candidate(1, title: '羅生門', isbn: isbn);
+    final rakuten = original.copyWith(
+      title: 'Other metadata',
+      catalogSource: 'rakuten',
+      catalogFetchedAt: DateTime.now().toUtc(),
+      coverSource: 'rakuten',
+      coverUrl: 'https://thumbnail.image.rakuten.co.jp/cached.jpg',
+      coverAttributionUrl: 'https://books.rakuten.co.jp/rb/123/',
+    );
+    RakutenApi.rememberSearchCover(rakuten);
+    // Older, missing or unverified artwork cannot overwrite the cache.
+    RakutenApi.rememberSearchCover(rakuten.copyWith(
+      coverUrl: '', catalogFetchedAt: DateTime.now().toUtc(),
+    ));
+    RakutenApi.rememberSearchCover(rakuten.copyWith(
+      coverUrl: 'https://thumbnail.image.rakuten.co.jp/old.jpg',
+      catalogFetchedAt: DateTime.now().toUtc().subtract(const Duration(minutes: 6)),
+    ));
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (_, __, ___, ____, _____) async => batch([original]),
+    );
+    final shown = <Book>[];
+    final lateCovers = <Book>[];
+    await repo.createProgressiveSearch('羅生門', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: shown.addAll, onCover: lateCovers.add);
+    expect(shown.single.coverUrl, rakuten.coverUrl);
+    expect(shown.single.title, original.title);
+    expect(shown.single.catalogSource, 'ndl');
+    expect(lateCovers, isEmpty);
+  });
+
   test('missing and wrong ISBN jackets never replace the NDL book', () async {
     final ndl = candidate(1, isbn: '9784065281499');
     final wrong = candidate(2, isbn: '9784101010014').copyWith(

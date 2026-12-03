@@ -1679,15 +1679,17 @@ class _BookListScreenState extends State<BookListScreen> {
             child: Center(
               child: Column(
                 children: [
-                  const Text(
-                    '書籍データを取得できませんでした。通信状況を確認して再試行してください。',
+                  Text(
+                    results.isEmpty
+                        ? '書籍データを取得できませんでした。通信状況を確認して再試行してください。'
+                        : '追加の書籍データを取得できませんでした。表示中の候補以外も探す場合は再試行してください。',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
                     onPressed: _controller.retrySearchBooks,
                     icon: const Icon(Icons.refresh),
-                    label: const Text('検索を再試行'),
+                    label: Text(results.isEmpty ? '検索を再試行' : '追加の検索を再試行'),
                   ),
                 ],
               ),
@@ -1732,6 +1734,7 @@ class _BookListScreenState extends State<BookListScreen> {
               ),
               BookSearchResults(books: results, onTap: _showBookDetailDialog),
               if (!_controller.isSearching &&
+                  !_controller.searchTemporarilyUnavailable &&
                   _controller.canLoadMoreSearchResults)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),

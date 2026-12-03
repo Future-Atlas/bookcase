@@ -1014,12 +1014,23 @@ class BookSearchSession {
     return [
       for (final book in group)
         if (safe.containsKey(book.id))
-          book.copyWith(
+          _reuseCachedSearchCover(book.copyWith(
             coverUrl: '', coverSource: '', coverAttributionUrl: '',
             adultContentFlag: safe[book.id]!.adultContentFlag,
             ageRatingSource: safe[book.id]!.ageRatingSource,
-          ),
+          )),
     ];
+  }
+
+  Book _reuseCachedSearchCover(Book book) {
+    // Test/alternate transports retain their own lookup behavior.
+    if (_repository.searchCoverFetcher != null) return book;
+    final cached = RakutenApi.cachedSearchCoverByIsbn(book.isbn);
+    if (cached == null ||
+        (!_repository.allowAdultContent && ContentSafetyService.isAdultBook(cached))) {
+      return book;
+    }
+    return RakutenApi.attachSearchCover(book, cached) ?? book;
   }
 
   Future<void> _drainCovers() async {
@@ -1078,6 +1089,7 @@ class BookSearchSession {
             onBooks(safe);
             if (onCover != null && !isCancelled()) {
               for (final book in safe) {
+                if (book.coverUrl.isNotEmpty) continue;
                 _covers.add((book: book, cancelled: isCancelled, publish: onCover));
               }
               unawaited(_drainCovers());

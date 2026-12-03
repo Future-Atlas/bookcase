@@ -28,6 +28,11 @@ test('all book search surfaces request ten results with paging', () => {
   assert.match(profile, /さらに10件読み込む/);
   assert.match(home, /target: bookSearchTarget/);
   assert.match(profile, /target: _searchTarget/);
+  assert.match(home, /LatestBookSearchQueue\(\)/);
+  assert.match(profile, /LatestBookSearchQueue\(\)/);
+  assert.doesNotMatch(home, /_matchingLoadedBooks|excludeAlreadyShown/);
+  assert.match(progressive, /cachedSearchCoverByIsbn\(book\.isbn\)/);
+  assert.match(read('lib/screens/book_list_screen.dart'), /追加の書籍データを取得できませんでした/);
   assert.match(read('lib/screens/book_list_screen.dart'), /BookSearchTargetButton\(/);
   assert.match(profile, /BookSearchTargetButton\(/);
 });
