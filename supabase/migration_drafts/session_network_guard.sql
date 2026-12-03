@@ -153,14 +153,17 @@ CREATE FUNCTION session_security.authorized_operation(
       OR session_security.read_only_rpc(p_path)
       OR (
         EXISTS (SELECT 1 FROM session_security.operation_grants g
-          WHERE g.session_id=p_session AND g.method=p_method AND g.path=p_path
+          WHERE g.session_id=p_session AND g.method=p_method AND (
+            g.path=p_path OR (g.path='/functions/totp-recovery' AND p_method='POST'
+              AND p_path IN ('/rpc/authorize_self_totp_reenrollment','/rpc/authorize_admin_totp_reset')))
             AND g.grant_id::text=p_grant AND g.expires_at>now())
         AND (
           coalesce(p_aal,'')='aal2'
           OR NOT EXISTS (SELECT 1 FROM auth.mfa_factors f WHERE f.user_id=p_user AND f.status='verified')
           OR (p_method='POST' AND p_path='/legal_consents')
           -- This endpoint has its own TOTP verification and recovery checks.
-          OR (p_method='POST' AND p_path='/functions/totp-recovery')
+          OR (p_method='POST' AND p_path IN ('/functions/totp-recovery',
+            '/rpc/authorize_self_totp_reenrollment','/rpc/authorize_admin_totp_reset'))
         )
       )
     );
@@ -196,6 +199,11 @@ BEGIN
     RAISE EXCEPTION 'session_revoked' USING ERRCODE='42501';
   END IF;
   IF path LIKE '/rest/v1/%' THEN path:=substring(path from 9); END IF;
+  IF method IN ('POST','PUT','PATCH','DELETE') AND
+      coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false) AND
+      coalesce(headers->>'content-profile','public') <> 'public' THEN
+    RAISE EXCEPTION 'session_verification_required' USING ERRCODE='42501';
+  END IF;
   IF method IN ('POST','PUT','PATCH','DELETE') AND NOT coalesce(session_security.authorized_operation(
       auth.uid(),session_id,method,path,headers->>'x-sharemarium-operation-grant',claims->>'aal'),false) THEN
     RAISE EXCEPTION 'session_verification_required' USING ERRCODE='42501';
@@ -218,16 +226,78 @@ $$;
 ALTER ROLE authenticator SET pgrst.db_pre_request = 'session_security.pre_request';
 NOTIFY pgrst, 'reload config';
 
--- Storage bypass protection: valid session required on authenticated avatar
--- writes once rollout is enabled. Public avatar reads remain unchanged.
+-- Defense in depth for RLS-protected Data API/GraphQL/Storage paths.
+-- A genuine authenticated JWT always carries a session_id. The compatibility
+-- branch for missing IDs is only available before strict rollout (local SQL
+-- fixtures and older integrations); PostgREST pre-request never permits it.
+CREATE FUNCTION session_security.current_session_allowed()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT CASE WHEN coalesce(auth.jwt()->>'session_id','') ~ '^[0-9a-fA-F-]{36}$'
+    THEN session_security.live_session(auth.uid(),(auth.jwt()->>'session_id')::uuid)
+    ELSE NOT coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false)
+  END;
+$$;
+REVOKE ALL ON FUNCTION session_security.current_session_allowed() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION session_security.current_session_allowed() TO authenticated;
+
+CREATE FUNCTION session_security.data_mutation_allowed()
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  claims jsonb := auth.jwt();
+  sid uuid;
+  v_method text := current_setting('request.method',true);
+  v_path text := current_setting('request.path',true);
+  headers jsonb := coalesce(nullif(current_setting('request.headers',true),''),'{}')::jsonb;
+BEGIN
+  IF NOT session_security.current_session_allowed() THEN RETURN false; END IF;
+  IF NOT coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false)
+    THEN RETURN true; END IF;
+  IF coalesce(claims->>'session_id','') !~ '^[0-9a-fA-F-]{36}$' THEN RETURN false; END IF;
+  sid := (claims->>'session_id')::uuid;
+  IF v_path LIKE '/rest/v1/%' THEN v_path:=substring(v_path from 9); END IF;
+  -- A read-only RPC exception must never become a mutation permission.
+  IF coalesce(headers->>'content-profile','public') <> 'public'
+    OR v_method IS NULL OR v_path IS NULL THEN RETURN false; END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM session_security.operation_grants g WHERE g.session_id=sid
+      AND g.method=v_method AND (g.path=v_path OR (g.path='/functions/totp-recovery'
+        AND v_method='POST' AND v_path IN ('/rpc/authorize_self_totp_reenrollment','/rpc/authorize_admin_totp_reset')))
+      AND g.grant_id::text=headers->>'x-sharemarium-operation-grant' AND g.expires_at>now()
+  ) AND coalesce(session_security.authorized_operation(
+    auth.uid(),sid,v_method,v_path,headers->>'x-sharemarium-operation-grant',claims->>'aal'),false);
+END;
+$$;
+REVOKE ALL ON FUNCTION session_security.data_mutation_allowed() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION session_security.data_mutation_allowed() TO authenticated;
+
+-- Restrictive policies do not grant access; every existing ownership/visibility
+-- policy still applies. This also protects tables accessed outside PostgREST.
+DO $$
+DECLARE t record;
+BEGIN
+  FOR t IN SELECT c.relname FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relrowsecurity
+  LOOP
+    EXECUTE format('CREATE POLICY session_guard_live ON public.%I AS RESTRICTIVE FOR ALL TO authenticated USING ((select session_security.current_session_allowed())) WITH CHECK ((select session_security.current_session_allowed()))',t.relname);
+    EXECUTE format('CREATE POLICY session_guard_insert ON public.%I AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK ((select session_security.data_mutation_allowed()))',t.relname);
+    EXECUTE format('CREATE POLICY session_guard_update ON public.%I AS RESTRICTIVE FOR UPDATE TO authenticated USING ((select session_security.data_mutation_allowed())) WITH CHECK ((select session_security.data_mutation_allowed()))',t.relname);
+    EXECUTE format('CREATE POLICY session_guard_delete ON public.%I AS RESTRICTIVE FOR DELETE TO authenticated USING ((select session_security.data_mutation_allowed()))',t.relname);
+  END LOOP;
+END;
+$$;
+
+-- Storage does not use PostgREST's pre-request hook. For avatar writes,
+-- preserve all existing ownership policies and require a live session and
+-- AAL2 for enrolled accounts after strict rollout. The web client checks
+-- its network immediately before each avatar write via the Worker.
 CREATE FUNCTION session_security.storage_write_allowed()
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-  SELECT NOT coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false)
-    OR CASE WHEN coalesce(auth.jwt()->>'session_id','') ~ '^[0-9a-fA-F-]{36}$'
-      THEN session_security.live_session(auth.uid(),(auth.jwt()->>'session_id')::uuid)
-        AND (coalesce(auth.jwt()->>'aal','')='aal2' OR NOT EXISTS (
-          SELECT 1 FROM auth.mfa_factors WHERE user_id=auth.uid() AND status='verified'))
-      ELSE false END;
+  SELECT session_security.current_session_allowed() AND (
+    NOT coalesce((SELECT guarded_mutations FROM session_security.settings WHERE singleton),false)
+    OR coalesce(auth.jwt()->>'aal','')='aal2' OR NOT EXISTS (
+      SELECT 1 FROM auth.mfa_factors WHERE user_id=auth.uid() AND status='verified')
+  );
 $$;
 REVOKE ALL ON FUNCTION session_security.storage_write_allowed() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION session_security.storage_write_allowed() TO authenticated;

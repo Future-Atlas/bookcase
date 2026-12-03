@@ -98,6 +98,9 @@ Deno.serve(async (request) => {
   });
   const { data: userData, error: userError } = await admin.auth.getUser(token);
   const userId = userData?.user?.id;
+  if (userError && (userError.status == null || userError.status >= 500)) {
+    return reply(request, { error: "session_service_unavailable" }, 503);
+  }
   if (userError || !userId) return reply(request, { error: "unauthorized" }, 401);
   const signedClaims = signedSessionClaims(token, userId);
   if (!signedClaims) return reply(request, { error: "invalid_session" }, 401);

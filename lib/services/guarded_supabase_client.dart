@@ -48,9 +48,10 @@ class GuardedSupabaseClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    final auth = request.headers.entries
-        .where((e) => e.key.toLowerCase() == 'authorization')
-        .map((e) => e.value).firstOrNull;
+    String? auth;
+    for (final entry in request.headers.entries) {
+      if (entry.key.toLowerCase() == 'authorization') { auth = entry.value; break; }
+    }
     final token = auth != null && auth.toLowerCase().startsWith('bearer ')
         ? auth.substring(7) : null;
     if (request.url.origin != project.origin ||

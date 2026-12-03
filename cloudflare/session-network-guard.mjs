@@ -68,6 +68,8 @@ export async function serveSessionNetworkGuard(request, env, upstream = fetch) {
   }
   const token = request.headers.get("Authorization")?.match(/^Bearer\s+([A-Za-z0-9_.-]+)$/i)?.[1];
   if (!token || token.length>16000) return result(401,"unauthorized");
+  if (op?.target.startsWith('/rest/v1/') && request.headers.has('content-profile') &&
+      request.headers.get('content-profile') !== 'public') return result(403,'unsupported_schema');
   // Only the Cloudflare-controlled ingress IP is trusted. Never forward
   // browser-supplied IP or grant headers; reject Worker-to-Worker IP evidence.
   const ip = request.headers.get("cf-connecting-ip")?.trim().toLowerCase();
@@ -85,7 +87,7 @@ export async function serveSessionNetworkGuard(request, env, upstream = fetch) {
   let checked;
   try {
     checked = await upstream(project+"/functions/v1/session-guard",{
-      method:"POST",redirect:"manual",
+      method:"POST",redirect:"manual",signal:AbortSignal.timeout(12000),
       headers:{"Authorization":"Bearer "+token,"apikey":env.SUPABASE_ANON_KEY,
         "Content-Type":"application/json"},
       body:JSON.stringify({version:1,ts,digest,method,path,signature}),

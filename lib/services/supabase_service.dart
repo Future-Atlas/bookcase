@@ -216,7 +216,8 @@ class SupabaseService extends ChangeNotifier {
             ? redirectUrl!.trim()
             : null;
 
-        _guardedWeb = kIsWeb && GuardedSupabaseClient.supports(Uri.base);
+        _guardedWeb = const bool.fromEnvironment('SESSION_NETWORK_GUARD_ENABLED') &&
+            kIsWeb && GuardedSupabaseClient.supports(Uri.base);
         await Supabase.initialize(
           url: url, publishableKey: anonKey,
           httpClient: _guardedWeb ? GuardedSupabaseClient(
@@ -561,7 +562,7 @@ class SupabaseService extends ChangeNotifier {
   Future<bool> _revokeGuardSession(String checkedToken, String reason) async {
     final currentToken = _client?.auth.currentSession?.accessToken;
     if (currentToken != checkedToken &&
-        (GuardedSupabaseClient.sessionId(checkedToken) == null ||
+        (reason != 'network_changed' || GuardedSupabaseClient.sessionId(checkedToken) == null ||
          GuardedSupabaseClient.sessionId(currentToken) != GuardedSupabaseClient.sessionId(checkedToken))) {
       return true; // A stale result cannot sign out a new login.
     }
