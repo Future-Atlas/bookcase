@@ -92,7 +92,11 @@ class _BookListScreenState extends State<BookListScreen> {
   void initState() {
     super.initState();
     _controller = BookListController();
-    _controller.initialize(context, timelineOnly: widget.timelineOnly);
+    _controller.initialize(
+      context,
+      timelineOnly: widget.timelineOnly,
+      showHomeTimeline: widget.initialGenre == null,
+    );
     if (widget.initialBookId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openInitialBook());
     }
@@ -1078,6 +1082,17 @@ class _BookListScreenState extends State<BookListScreen> {
                                             ),
                                       ),
                                     ),
+                                    _buildTimeline(),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: PublicPostsLink(
+                                        foregroundColor:
+                                            ProfilePageColors.colorFor(
+                                              context.watch<SupabaseService>()
+                                                  .activePageColorKey,
+                                            ),
+                                      ),
+                                    ),
                                   ],
                                 ],
                                 _buildFooter(),
@@ -1876,7 +1891,9 @@ class _BookListScreenState extends State<BookListScreen> {
     final postCount = _controller.timelinePosts.length;
     // Genre separators use slots 0 and 1. Subsequent timeline ads receive
     // their own indices starting at 2, with no arbitrary page-wide cap.
-    final adSlots = kIsWeb && timelineAdDisplayReady
+    // The dedicated timeline retains its ads. A five-post Home preview
+    // does not mount another set of the same timeline ad slot IDs.
+    final adSlots = !embedded && kIsWeb && timelineAdDisplayReady
         ? timelineAdSlotCount(postCount)
         : 0;
 

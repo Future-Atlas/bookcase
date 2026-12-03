@@ -132,6 +132,8 @@ class BookListController extends ChangeNotifier {
 
   // 初期化
   bool _timelineOnly = false;
+  bool _showHomeTimeline = true;
+  int _timelineLoadGeneration = 0;
   bool _disposed = false;
 
   @override
@@ -140,8 +142,13 @@ class BookListController extends ChangeNotifier {
     if (!_disposed) super.notifyListeners();
   }
 
-  void initialize(BuildContext context, {bool timelineOnly = false}) {
+  void initialize(
+    BuildContext context, {
+    bool timelineOnly = false,
+    bool showHomeTimeline = true,
+  }) {
     _timelineOnly = timelineOnly;
+    _showHomeTimeline = showHomeTimeline;
     _loadData(context);
   }
 
@@ -151,6 +158,7 @@ class BookListController extends ChangeNotifier {
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
     _featuredLookupGeneration++;
+    _timelineLoadGeneration++;
     searchController.removeListener(_onSearchChanged);
     _searchDebounce?.cancel();
     searchController.dispose();
@@ -491,8 +499,8 @@ class BookListController extends ChangeNotifier {
     isLoadingWestern = true;
     isLoadingPopular = true;
     isLoadingFeatured = true;
-    // The book discovery page no longer fetches the review timeline.
-    isLoadingTimeline = false;
+    // Home loads a bounded preview; genre-only pages do not load posts.
+    isLoadingTimeline = _showHomeTimeline;
     notifyListeners();
 
     // Keep previously fetched Home cards visible during subsequent refreshes.
@@ -538,6 +546,10 @@ class BookListController extends ChangeNotifier {
     }
     final repository = _repository;
     final featuredGeneration = ++_featuredLookupGeneration;
+    // Start the independent, small preview without waiting for catalogue feeds.
+    final timelineLoad = _showHomeTimeline
+        ? _loadTimeline()
+        : Future<void>.value();
 
     try {
       final featured = await SupabaseService().fetchFeaturedBooks();
@@ -661,22 +673,35 @@ class BookListController extends ChangeNotifier {
       loadRecommended(),
       loadLanguages(),
       loadPopular(),
+      timelineLoad,
     ]);
     isLoading = false;
     notifyListeners();
   }
 
   Future<void> _loadTimeline() async {
+    final generation = ++_timelineLoadGeneration;
+    final service = SupabaseService();
+    final viewer = service.activeProfileId;
+    bool current() => !_disposed &&
+        generation == _timelineLoadGeneration &&
+        viewer == service.activeProfileId;
     try {
-      timelinePosts = await SupabaseService().fetchTimelinePosts();
-      timelineReplies = await SupabaseService().fetchRepliesForPosts(
-        timelinePosts.map((post) => post.id).toList(growable: false),
+      final posts = await service.fetchTimelinePosts(homePreview: !_timelineOnly);
+      if (!current()) return;
+      final replies = await service.fetchRepliesForPosts(
+        posts.map((post) => post.id).toList(growable: false),
       );
+      if (!current()) return;
+      timelinePosts = posts;
+      timelineReplies = replies;
     } catch (_) {
       // Retain the last working timeline when its API temporarily fails.
     } finally {
-      isLoadingTimeline = false;
-      notifyListeners();
+      if (current()) {
+        isLoadingTimeline = false;
+        notifyListeners();
+      }
     }
   }
 

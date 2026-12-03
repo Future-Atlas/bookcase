@@ -2382,34 +2382,50 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  Future<List<Post>> fetchTimelinePosts() async {
+  static const homeTimelinePreviewLimit = 5;
+  static const homeTimelinePreviewCandidateLimit = 30;
+
+  Future<List<Post>> fetchTimelinePosts({bool homePreview = false}) async {
+    Future<List<Post>> prepare(List<dynamic> rows) async {
+      final posts = _parsePostsSafely(rows);
+      final enriched = await _enrichPostsWithBookMetadata(posts);
+      final visible = await _filterPostsForCurrentViewer(enriched);
+      final ranked = await _arrangeTimelinePosts(visible);
+      return homePreview
+          ? ranked.take(homeTimelinePreviewLimit).toList(growable: false)
+          : ranked;
+    }
+
     if (_isInitialized && _client != null) {
       try {
-        final response = await _client!
+        final query = _client!
             .from('posts')
             .select(
               '*, profiles:profiles!posts_profile_id_fkey(username, avatar_url, page_color)',
             )
             .order('created_at', ascending: false);
-        final data = response as List<dynamic>;
-        final posts = _parsePostsSafely(data);
-        final enriched = await _enrichPostsWithBookMetadata(posts);
-        final visible = await _filterPostsForCurrentViewer(enriched);
-        return _arrangeTimelinePosts(visible);
+        // Limit before metadata/reaction enrichment and ranking, not merely
+        // after downloading the entire timeline. RLS and viewer checks remain.
+        final response = await (homePreview
+            ? query.limit(homeTimelinePreviewCandidateLimit)
+            : query);
+        return await prepare(response as List<dynamic>);
       } catch (e) {
         debugPrint('Error fetching timeline posts with profile join: $e');
         try {
-          // Fallback: if relation join fails due RLS/schema mismatch, still show posts.
-          final fallback = await _client!
+          // Keep the same bounded window if the profile relation is unavailable.
+          final query = _client!
               .from('posts')
               .select('*')
               .order('created_at', ascending: false);
-          final posts = _parsePostsSafely(fallback as List<dynamic>);
-          final enriched = await _enrichPostsWithBookMetadata(posts);
-          final visible = await _filterPostsForCurrentViewer(enriched);
-          return _arrangeTimelinePosts(visible);
+          final fallback = await (homePreview
+              ? query.limit(homeTimelinePreviewCandidateLimit)
+              : query);
+          return await prepare(fallback as List<dynamic>);
         } catch (fallbackError) {
           debugPrint('Error fetching timeline posts fallback: $fallbackError');
+          // Preserve the current Home preview during a transient failure.
+          if (homePreview) rethrow;
         }
       }
     }
