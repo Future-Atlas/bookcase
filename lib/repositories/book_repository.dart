@@ -1000,8 +1000,20 @@ class BookSearchSession {
   bool _coverLoading = false;
   int _remaining = 0;
   bool _loading = false;
+  final _abort = Completer<void>();
 
-  bool get hasMore => _pending.isNotEmpty || _sources.isNotEmpty;
+  /// Permanently abandon this query, including its pending pages and covers.
+  /// An already-started NDL HTTP request receives the abort signal as well.
+  void cancel() {
+    if (_abort.isCompleted) return;
+    _abort.complete();
+    _pending.clear();
+    _sources.clear();
+    _covers.clear();
+  }
+
+  bool get hasMore => !_abort.isCompleted &&
+      (_pending.isNotEmpty || _sources.isNotEmpty);
 
   static String _key(Book book) =>
       RakutenApi.searchCoverIsbn(book.isbn) ??
@@ -1072,7 +1084,8 @@ class BookSearchSession {
     required void Function(List<Book>) onBooks,
     void Function(Book)? onCover,
   }) async {
-    if (_loading || isCancelled()) {
+    bool cancelled() => _abort.isCompleted || isCancelled();
+    if (_loading || cancelled()) {
       return BookSearchBatch(books: const [], hasMore: hasMore);
     }
     _loading = true;
@@ -1080,22 +1093,22 @@ class BookSearchSession {
     final delivered = <Book>[];
     final failed = <_ProgressiveSource>{};
     try {
-      while (_remaining > 0 && hasMore && !isCancelled()) {
+      while (_remaining > 0 && hasMore && !cancelled()) {
         if (_pending.isNotEmpty) {
           final group = <Book>[];
           while (group.length < _remaining && _pending.isNotEmpty) {
             group.add(_pending.removeFirst());
           }
           final safe = await _safeNdlBooks(group);
-          if (isCancelled()) break;
+          if (cancelled()) break;
           if (safe.isNotEmpty) {
             _remaining -= safe.length;
             delivered.addAll(safe);
             onBooks(safe);
-            if (onCover != null && !isCancelled()) {
+            if (onCover != null && !cancelled()) {
               for (final book in safe) {
                 if (book.rakutenSupplementUrl.isNotEmpty) continue;
-                _covers.add((book: book, cancelled: isCancelled, publish: onCover));
+                _covers.add((book: book, cancelled: cancelled, publish: onCover));
               }
               unawaited(_drainCovers());
             }
@@ -1121,11 +1134,12 @@ class BookSearchSession {
                   publisher: field == BookSearchField.publisher ? source.term : null,
                   provider: source.provider,
                   start: source.position, count: size,
+                  abortTrigger: _abort.future,
                 );
+          if (cancelled()) break;
           if (result.temporarilyUnavailable) {
             throw const _CatalogTemporarilyUnavailable();
           }
-          if (isCancelled()) break;
           source.position += result.rawCount;
           if (result.hasMore && result.rawCount > 0 &&
               source.position <= _maxSourceResults) {
@@ -1138,11 +1152,12 @@ class BookSearchSession {
           final matches = result.books.where((book) => _seen.add(_key(book)));
           _pending.addAll(matches);
         } catch (_) {
+          if (cancelled()) break;
           failed.add(source);
           _sources.addLast(source);
         }
       }
-      final unavailable = _remaining > 0 && _sources.isNotEmpty &&
+      final unavailable = !cancelled() && _remaining > 0 && _sources.isNotEmpty &&
           _pending.isEmpty && failed.isNotEmpty;
       if (!hasMore) _remaining = 0;
       return BookSearchBatch(

@@ -21,7 +21,8 @@ class BookListController extends ChangeNotifier {
   final _bookSearchQueue = LatestBookSearchQueue();
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
-  Timer? _searchDebounce; // Only used for user/profile searches.
+  Timer? _searchDebounce;
+  String _lastSearchInput = '';
   BookSearchSession? _bookSearchSession;
   bool _searchWasComposing = false;
   bool isLoading = true;
@@ -157,6 +158,7 @@ class BookListController extends ChangeNotifier {
     _disposed = true;
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _bookSearchSession?.cancel();
     _featuredLookupGeneration++;
     _timelineLoadGeneration++;
     searchController.removeListener(_onSearchChanged);
@@ -171,10 +173,12 @@ class BookListController extends ChangeNotifier {
     final composing = isComposingSearchInput(value);
     // Selection/caret changes also notify TextEditingController listeners.
     // Only a changed query or an IME composition transition starts a search.
-    if (query == searchQuery && composing == _searchWasComposing) return;
+    if (value.text == _lastSearchInput && composing == _searchWasComposing) return;
+    _lastSearchInput = value.text;
     _searchWasComposing = composing;
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _bookSearchSession?.cancel();
     _searchDebounce?.cancel();
     searchQuery = query;
 
@@ -220,11 +224,12 @@ class BookListController extends ChangeNotifier {
     if (userSearchMode) {
       _searchDebounce = Timer(const Duration(milliseconds: 400), _runSearch);
     } else {
-      _runSearch();
+      _searchDebounce = Timer(bookSearchIdleDelay, _runSearch);
     }
   }
 
   void _runSearch() {
+    _searchDebounce?.cancel();
     _searchDebounce = null;
     if (_disposed || isComposingSearchInput(searchController.value)) return;
     if (userSearchMode) {
@@ -247,19 +252,15 @@ class BookListController extends ChangeNotifier {
     });
   }
 
-  // Book input already starts immediately. Enter may retry a failed search;
-  // profile searches still submit their pending debounce without duplication.
+  // Enter flushes the idle timer exactly once. After a failed search it
+  // may retry the same page; a running or completed search is not repeated.
   void submitSearch() {
-    if (isComposingSearchInput(searchController.value)) return;
-    if (!userSearchMode) {
-      if (searchTemporarilyUnavailable && !isSearching) {
-        unawaited(retrySearchBooks());
-      }
-      return;
+    if (_disposed || isComposingSearchInput(searchController.value)) return;
+    if (_searchDebounce?.isActive == true) {
+      _runSearch();
+    } else if (!userSearchMode && searchTemporarilyUnavailable && !isSearching) {
+      unawaited(retrySearchBooks());
     }
-    if (_searchDebounce?.isActive != true) return;
-    _searchDebounce!.cancel();
-    _runSearch();
   }
 
   @visibleForTesting
@@ -276,6 +277,7 @@ class BookListController extends ChangeNotifier {
     // A target change starts a fresh search even for the same text.
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _bookSearchSession?.cancel();
     _searchDebounce?.cancel();
     _bookSearchSession = null;
     searchResults = [];
@@ -295,6 +297,7 @@ class BookListController extends ChangeNotifier {
     if (userSearchMode == enabled) return;
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _bookSearchSession?.cancel();
     userSearchMode = enabled;
     _bookSearchSession = null;
     _searchDebounce?.cancel();
@@ -353,6 +356,7 @@ class BookListController extends ChangeNotifier {
     }
 
     if (reset) {
+      _bookSearchSession?.cancel();
       _bookSearchSession = _repository.createProgressiveSearch(
         query, target: bookSearchTarget,
       );
@@ -520,10 +524,12 @@ class BookListController extends ChangeNotifier {
       if (!userSearchMode && searchQuery.isNotEmpty) {
         _searchGeneration++;
         _bookSearchQueue.cancelPending();
+        _bookSearchSession?.cancel();
         _bookSearchSession = null;
         searchResults = [];
         _searchResultIds.clear();
-        if (!isComposingSearchInput(searchController.value)) _runSearch();
+        if (_searchDebounce?.isActive != true &&
+            !isComposingSearchInput(searchController.value)) _runSearch();
       }
       recommendedPage = japanesePage = westernPage = popularPage = 1;
       hasMoreRecommended = hasMoreJapanese = hasMoreWestern = hasMorePopular = true;
