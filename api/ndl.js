@@ -4,6 +4,9 @@ const NDL_URL = "https://ndlsearch.ndl.go.jp/api/opensearch";
 const PROVIDERS = new Set([
   "iss-ndl-opac", "iss-ndl-opac-national", "iss-ndl-opac-inprocess",
   "ndl-boj",
+  // OpenSearch defines a space-delimited dpid list as OR. Permit only
+  // this exact combination of NDL-owned, commercially reusable records.
+  "iss-ndl-opac iss-ndl-opac-inprocess",
 ]);
 const SEARCH_KEYS = ["any", "title", "creator", "publisher", "ndc", "from", "until", "isbn"];
 // Give slow NDL searches more time, but cap each attempt to protect Workers.
@@ -21,7 +24,7 @@ function createHandler({ request = (...args) => fetch(...args) } = {}) {
     const cnt = Number(input.cnt || 20);
     const idx = Number(input.idx || 1);
     if (!PROVIDERS.has(provider) || !Number.isInteger(cnt) ||
-        cnt < 1 || cnt > 50 || !Number.isInteger(idx) ||
+        cnt < 1 || cnt > 500 || !Number.isInteger(idx) ||
         idx < 1 || idx + cnt > 501) {
       return res.status(400).json({ error: "invalid_catalog_query" });
     }
@@ -75,7 +78,9 @@ function createHandler({ request = (...args) => fetch(...args) } = {}) {
         return res.status(502).json({ error: "ndl_unavailable" });
       }
       const xml = await response.text();
-      if (xml.length > 2000000) {
+      // Allow a 500-record RSS response while retaining a finite size cap.
+      if (xml.length > 8000000) {
+        res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "ndl_response_too_large" });
       }
       res.setHeader("Content-Type", "application/xml; charset=utf-8");

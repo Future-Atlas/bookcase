@@ -12,6 +12,9 @@ class Book {
   final String coverSource;
   /// Required source credit link for Google Books thumbnails.
   final String coverAttributionUrl;
+  /// Transient exact-edition Rakuten product link for supplemental data.
+  final String rakutenSupplementUrl;
+  final bool descriptionFromRakuten;
   final double ratingAvg;
   final int reviewCount;
   final String genre;
@@ -40,6 +43,8 @@ class Book {
     required this.coverUrl,
     this.coverSource = '',
     this.coverAttributionUrl = '',
+    this.rakutenSupplementUrl = '',
+    this.descriptionFromRakuten = false,
     this.ratingAvg = 0.0,
     this.reviewCount = 0,
     this.genre = '',
@@ -54,6 +59,9 @@ class Book {
     this.catalogSource = 'unverified',
     this.catalogFetchedAt,
   });
+
+  bool get hasReviewRating => reviewCount > 0 && ratingAvg.isFinite &&
+      ratingAvg > 0 && ratingAvg <= 5;
 
   /// Parse the Rakuten Books `booksGenreId` field without losing leading zeros.
   /// Ignore missing / malformed values rather than treating them as safe genres.
@@ -161,6 +169,8 @@ class Book {
     String? coverUrl,
     String? coverSource,
     String? coverAttributionUrl,
+    String? rakutenSupplementUrl,
+    bool? descriptionFromRakuten,
     double? ratingAvg,
     int? reviewCount,
     String? genre,
@@ -185,6 +195,8 @@ class Book {
       coverUrl: coverUrl ?? this.coverUrl,
       coverSource: coverSource ?? this.coverSource,
       coverAttributionUrl: coverAttributionUrl ?? this.coverAttributionUrl,
+      rakutenSupplementUrl: rakutenSupplementUrl ?? this.rakutenSupplementUrl,
+      descriptionFromRakuten: descriptionFromRakuten ?? this.descriptionFromRakuten,
       ratingAvg: ratingAvg ?? this.ratingAvg,
       reviewCount: reviewCount ?? this.reviewCount,
       genre: genre ?? this.genre,

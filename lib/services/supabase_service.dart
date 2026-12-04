@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'guarded_supabase_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../api/book_catalog_lookup.dart';
@@ -185,6 +187,16 @@ class SupabaseService extends ChangeNotifier {
   String? _cachedRegistrationUserId;
   String _activePageColorKey = ProfilePageColors.defaultKey;
   Timer? _sessionGuardTimer;
+  Future<bool>? _sessionGuardInFlight;
+  String? _sessionGuardCheckedToken;
+  bool _guardedWeb = false;
+  String? _sessionSecurityNotice;
+  String? get sessionSecurityNotice => _sessionSecurityNotice;
+  void dismissSessionSecurityNotice() {
+    if (isAuthenticated) return;
+    _sessionSecurityNotice = null;
+    notifyListeners();
+  }
   Future<bool>? _canUseWantToReadFuture;
   bool _privacyRecoveryTotpVerified = false;
   final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
@@ -204,7 +216,15 @@ class SupabaseService extends ChangeNotifier {
             ? redirectUrl!.trim()
             : null;
 
-        await Supabase.initialize(url: url, publishableKey: anonKey);
+        _guardedWeb = const bool.fromEnvironment('SESSION_NETWORK_GUARD_ENABLED') &&
+            kIsWeb && GuardedSupabaseClient.supports(Uri.base);
+        await Supabase.initialize(
+          url: url, publishableKey: anonKey,
+          httpClient: _guardedWeb ? GuardedSupabaseClient(
+            project: Uri.parse(url), appOrigin: Uri.base,
+            onRejected: (token, reason) => unawaited(_revokeGuardSession(token, reason)),
+          ) : null,
+        );
         _client = Supabase.instance.client;
         _isInitialized = true;
 
@@ -222,14 +242,11 @@ class SupabaseService extends ChangeNotifier {
           }
           if (user != null) {
             _startSessionGuardLoop();
-            unawaited(
-              _ensureProfile(userId: user.id).then((_) async {
-                await refreshActiveProfileAppearance();
-                if (activeProfileId == user.id) {
-                  await _enforceSessionIpGuard();
-                }
-              }),
-            );
+            unawaited(() async {
+              if (!await _enforceSessionIpGuard() || activeProfileId != user.id) return;
+              await _ensureProfile(userId: user.id);
+              if (activeProfileId == user.id) await refreshActiveProfileAppearance();
+            }());
           } else {
             _stopSessionGuardLoop();
             _activePageColorKey = ProfilePageColors.defaultKey;
@@ -522,7 +539,7 @@ class SupabaseService extends ChangeNotifier {
     if (!_isInitialized || _client == null) return;
     try {
       _stopSessionGuardLoop();
-      await _client!.auth.signOut();
+      await _client!.auth.signOut(scope: SignOutScope.local);
       _activePageColorKey = ProfilePageColors.defaultKey;
       notifyListeners();
     } catch (e) {
@@ -532,7 +549,7 @@ class SupabaseService extends ChangeNotifier {
 
   void _startSessionGuardLoop() {
     _sessionGuardTimer?.cancel();
-    _sessionGuardTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+    _sessionGuardTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       unawaited(_enforceSessionIpGuard());
     });
   }
@@ -542,44 +559,68 @@ class SupabaseService extends ChangeNotifier {
     _sessionGuardTimer = null;
   }
 
-  /// Verify a signed-in JWT still belongs to a live Supabase Auth session.
-  /// An IP change alone is not proof of account takeover (mobile networks
-  /// legitimately change IPs, and caller-provided forwarding headers may lie).
-  Future<bool> _enforceSessionIpGuard() async {
-    if (!_isInitialized || _client == null || !isAuthenticated) return true;
-    final checkedToken = _client!.auth.currentSession?.accessToken;
+  Future<bool> _revokeGuardSession(String checkedToken, String reason) async {
+    final currentToken = _client?.auth.currentSession?.accessToken;
+    if (currentToken != checkedToken &&
+        (reason != 'network_changed' || GuardedSupabaseClient.sessionId(checkedToken) == null ||
+         GuardedSupabaseClient.sessionId(currentToken) != GuardedSupabaseClient.sessionId(checkedToken))) {
+      return true; // A stale result cannot sign out a new login.
+    }
+    if (_sessionSecurityNotice != null) return false;
+    _sessionSecurityNotice = reason == 'network_changed'
+        ? '接続元の変更を検知したため、安全のためログインを終了しました。再度ログインして本人確認してください。'
+        : 'ログインセッションが無効になりました。再度ログインしてください。';
+    notifyListeners();
+    await signOut();
+    return false;
+  }
 
-    Future<bool> revokeCurrentSession() async {
-      if (_client!.auth.currentSession?.accessToken != checkedToken) {
-        // A delayed guard result must not sign out a newer login.
+  /// Coalesce periodic, auth-event and foreground checks for the same token.
+  Future<bool> refreshSessionGuard() => _enforceSessionIpGuard();
+
+  Future<bool> _enforceSessionIpGuard() {
+    final checkedToken = _client?.auth.currentSession?.accessToken;
+    if (!_isInitialized || checkedToken == null || !isAuthenticated) return Future.value(true);
+    final pending = _sessionGuardInFlight;
+    if (pending != null && _sessionGuardCheckedToken == checkedToken) return pending;
+    _sessionGuardCheckedToken = checkedToken;
+    final work = _checkSessionGuard(checkedToken);
+    _sessionGuardInFlight = work;
+    unawaited(work.whenComplete(() {
+      if (identical(_sessionGuardInFlight, work)) {
+        _sessionGuardInFlight = null;
+        _sessionGuardCheckedToken = null;
+      }
+    }));
+    return work;
+  }
+
+  Future<bool> _checkSessionGuard(String checkedToken) async {
+    try {
+      if (_guardedWeb) {
+        final response = await http.post(
+          Uri.base.resolve('/api/session-guard'),
+          headers: {'Authorization':'Bearer ' + checkedToken},
+        ).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 401) {
+          final reason = response.headers['x-sharemarium-session-guard'] ?? 'session_revoked';
+          return _revokeGuardSession(checkedToken, reason);
+        }
+        // Transient failure never signs out a valid user. Protected writes
+        // still fail closed at the Worker / database.
         return true;
       }
-      debugPrint('Active session no longer valid. Signing out.');
-      await signOut();
-      return false;
-    }
-
-    try {
       final response = await _client!.functions.invoke(
-        'session-guard',
-        body: const <String, dynamic>{},
+        'session-guard', body: const <String,dynamic>{},
       );
-      if (response.status == 401) return revokeCurrentSession();
-      if (response.status < 200 || response.status >= 300) {
-        debugPrint('Live session check temporarily unavailable.');
-        return true; // Do not lock users out on a transient backend outage.
+      if (response.status == 401) return _revokeGuardSession(checkedToken, 'session_revoked');
+      final data = response.data;
+      if (data is Map && data['sessionActive'] == false) {
+        return _revokeGuardSession(checkedToken, 'session_revoked');
       }
-      final payload = response.data;
-      final data = payload is Map<String, dynamic>
-          ? payload
-          : payload is Map
-          ? Map<String, dynamic>.from(payload)
-          : const <String, dynamic>{};
-      if (data['sessionActive'] == false) return revokeCurrentSession();
       return true;
     } on FunctionException catch (e) {
-      if (e.status == 401) return revokeCurrentSession();
-      debugPrint('Live session check temporarily unavailable.');
+      if (e.status == 401) return _revokeGuardSession(checkedToken, 'session_revoked');
       return true;
     } catch (_) {
       debugPrint('Live session check temporarily unavailable.');
@@ -2060,6 +2101,7 @@ class SupabaseService extends ChangeNotifier {
           'new_post' => SocialNotificationType.newPost,
           'reading_session' => SocialNotificationType.readingSession,
           'reading_reaction' => SocialNotificationType.readingReaction,
+          'session_security' => SocialNotificationType.sessionSecurity,
           _ => SocialNotificationType.follow,
         };
         final actorId = row['actor_id']?.toString() ?? '';
@@ -2382,34 +2424,50 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  Future<List<Post>> fetchTimelinePosts() async {
+  static const homeTimelinePreviewLimit = 5;
+  static const homeTimelinePreviewCandidateLimit = 30;
+
+  Future<List<Post>> fetchTimelinePosts({bool homePreview = false}) async {
+    Future<List<Post>> prepare(List<dynamic> rows) async {
+      final posts = _parsePostsSafely(rows);
+      final enriched = await _enrichPostsWithBookMetadata(posts);
+      final visible = await _filterPostsForCurrentViewer(enriched);
+      final ranked = await _arrangeTimelinePosts(visible);
+      return homePreview
+          ? ranked.take(homeTimelinePreviewLimit).toList(growable: false)
+          : ranked;
+    }
+
     if (_isInitialized && _client != null) {
       try {
-        final response = await _client!
+        final query = _client!
             .from('posts')
             .select(
               '*, profiles:profiles!posts_profile_id_fkey(username, avatar_url, page_color)',
             )
             .order('created_at', ascending: false);
-        final data = response as List<dynamic>;
-        final posts = _parsePostsSafely(data);
-        final enriched = await _enrichPostsWithBookMetadata(posts);
-        final visible = await _filterPostsForCurrentViewer(enriched);
-        return _arrangeTimelinePosts(visible);
+        // Limit before metadata/reaction enrichment and ranking, not merely
+        // after downloading the entire timeline. RLS and viewer checks remain.
+        final response = await (homePreview
+            ? query.limit(homeTimelinePreviewCandidateLimit)
+            : query);
+        return await prepare(response as List<dynamic>);
       } catch (e) {
         debugPrint('Error fetching timeline posts with profile join: $e');
         try {
-          // Fallback: if relation join fails due RLS/schema mismatch, still show posts.
-          final fallback = await _client!
+          // Keep the same bounded window if the profile relation is unavailable.
+          final query = _client!
               .from('posts')
               .select('*')
               .order('created_at', ascending: false);
-          final posts = _parsePostsSafely(fallback as List<dynamic>);
-          final enriched = await _enrichPostsWithBookMetadata(posts);
-          final visible = await _filterPostsForCurrentViewer(enriched);
-          return _arrangeTimelinePosts(visible);
+          final fallback = await (homePreview
+              ? query.limit(homeTimelinePreviewCandidateLimit)
+              : query);
+          return await prepare(fallback as List<dynamic>);
         } catch (fallbackError) {
           debugPrint('Error fetching timeline posts fallback: $fallbackError');
+          // Preserve the current Home preview during a transient failure.
+          if (homePreview) rethrow;
         }
       }
     }
@@ -2976,14 +3034,18 @@ class SupabaseService extends ChangeNotifier {
   Future<List<Book>> _resolveBooksByIds(List<String> bookIds) async {
     if (bookIds.isEmpty) return [];
 
-    final results = await Future.wait(
-      bookIds.map((id) => const BookCatalogLookup().fetchById(id)),
-    );
-
     final books = <Book>[];
-    for (var i = 0; i < bookIds.length; i++) {
-      final id = bookIds[i];
-      final resolved = results[i];
+    for (final id in bookIds) {
+      // Profile posts usually resolved this edition immediately before the
+      // shelf was loaded. Avoid a second burst of requests for the same ISBNs.
+      var resolved = _postBookMetadata.cachedBook(id);
+      if (resolved == null) {
+        try {
+          resolved = await const BookCatalogLookup().fetchById(id);
+        } catch (_) {
+          // A transient lookup failure must not discard the rest of the shelf.
+        }
+      }
       if (resolved != null) {
         books.add(resolved);
         continue;

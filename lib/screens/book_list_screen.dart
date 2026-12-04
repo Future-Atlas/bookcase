@@ -9,6 +9,7 @@ import '../widgets/book_card.dart';
 import '../widgets/book_cover_image.dart';
 import '../config/feature_flags.dart';
 import '../widgets/book_search_results.dart';
+import '../widgets/book_search_target_button.dart';
 import '../widgets/catalog_credit.dart';
 import '../models/profile_page_color.dart';
 import '../api/book_catalog_lookup.dart';
@@ -65,12 +66,37 @@ class _BookListScreenState extends State<BookListScreen> {
   final GlobalKey<_PagedBookScrollerState> _westernScrollerKey = GlobalKey();
   String? _openingBookId;
   bool _isServiceIntroductionExpanded = false;
+  bool _showBookSearchTargets = false;
+
+  void _hideBookSearchTargets() {
+    if (!mounted || !_showBookSearchTargets) return;
+    setState(() => _showBookSearchTargets = false);
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  bool _closeSearchTargetsOnBrowseScroll(ScrollNotification notification) {
+    if (_showBookSearchTargets &&
+        notification.metrics.axis == Axis.vertical &&
+        (notification is UserScrollNotification ||
+            (notification is ScrollStartNotification &&
+                notification.dragDetails != null))) {
+      // Scroll notifications arrive after layout; defer the state change.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _hideBookSearchTargets(),
+      );
+    }
+    return false;
+  }
 
   @override
   void initState() {
     super.initState();
     _controller = BookListController();
-    _controller.initialize(context, timelineOnly: widget.timelineOnly);
+    _controller.initialize(
+      context,
+      timelineOnly: widget.timelineOnly,
+      showHomeTimeline: widget.initialGenre == null,
+    );
     if (widget.initialBookId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openInitialBook());
     }
@@ -182,6 +208,7 @@ class _BookListScreenState extends State<BookListScreen> {
   Future<void> _setUserSearchMode(bool enabled) async {
     if (enabled && !await _ensureAuthenticated()) return;
     if (!mounted) return;
+    if (enabled) setState(() => _showBookSearchTargets = false);
     _controller.setUserSearchMode(enabled);
   }
 
@@ -740,7 +767,7 @@ class _BookListScreenState extends State<BookListScreen> {
                                 children: [
                                   ...List.generate(5, (index) {
                                     final isFilled =
-                                        index < book.ratingAvg.floor();
+                                        book.hasReviewRating && index < book.ratingAvg.floor();
                                     return Icon(
                                       isFilled ? Icons.star : Icons.star_border,
                                       color: const Color(0xFFE0B400),
@@ -749,7 +776,7 @@ class _BookListScreenState extends State<BookListScreen> {
                                   }),
                                   SizedBox(width: isNarrow ? 8 : 12),
                                   Text(
-                                    book.ratingAvg.toStringAsFixed(1),
+                                    book.hasReviewRating ? book.ratingAvg.toStringAsFixed(1) : '評価なし',
                                     style: TextStyle(
                                       color: Color(0xFFE0B400),
                                       fontSize: isNarrow ? 20 : 52 / 2,
@@ -897,16 +924,20 @@ class _BookListScreenState extends State<BookListScreen> {
           color: Theme.of(context).scaffoldBackgroundColor,
           child: Column(
             children: [
-              Padding(
-                key: const ValueKey('home-sticky-search'),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _buildSearchBar(),
+              TapRegion(
+                onTapOutside: (_) => _hideBookSearchTargets(),
+                child: Padding(
+                  key: const ValueKey('home-sticky-search'),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _buildSearchBar(),
+                ),
               ),
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: () => _controller.loadData(context),
                   color: const Color(0xFFD00303),
-                  child: Listener(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _closeSearchTargetsOnBrowseScroll,
                     child: SingleChildScrollView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       child: Column(
@@ -1052,6 +1083,16 @@ class _BookListScreenState extends State<BookListScreen> {
                                       ),
                                     ),
                                     _buildTimeline(),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: PublicPostsLink(
+                                        foregroundColor:
+                                            ProfilePageColors.colorFor(
+                                              context.watch<SupabaseService>()
+                                                  .activePageColorKey,
+                                            ),
+                                      ),
+                                    ),
                                   ],
                                 ],
                                 _buildFooter(),
@@ -1112,7 +1153,6 @@ class _BookListScreenState extends State<BookListScreen> {
   Widget _buildSearchBar() {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
-      height: 96,
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -1127,54 +1167,62 @@ class _BookListScreenState extends State<BookListScreen> {
         ],
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            height: 42,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                const Text(
-                  'ユーザー検索',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-                Switch(
-                  value: _controller.userSearchMode,
-                  onChanged: _setUserSearchMode,
-                ),
-                const SizedBox(width: 6),
-              ],
+          if (_showBookSearchTargets && !_controller.userSearchMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+              child: BookSearchTargetButton(
+                target: _controller.bookSearchTarget,
+                onChanged: _controller.setBookSearchTarget,
+              ),
             ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: TextField(
-              controller: _controller.searchController,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: _controller.userSearchMode
-                    ? 'ユーザー名・ユーザーIDで検索'
-                    : '本を検索（作品名、著者、出版社）',
-                hintStyle: TextStyle(color: Colors.grey[400]),
-                prefixIcon: Icon(
-                  _controller.userSearchMode
-                      ? Icons.person_search
-                      : Icons.search,
-                  color: const Color(0xFFD00303),
-                ),
-                suffixIcon: _controller.searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: _controller.searchController.clear,
-                      )
-                    : null,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _controller.searchController,
+                textInputAction: TextInputAction.search,
+                onTap: () {
+                  if (!_controller.userSearchMode && !_showBookSearchTargets) {
+                    setState(() => _showBookSearchTargets = true);
+                  }
+                },
+                onSubmitted: (_) => _controller.submitSearch(),
+                decoration: InputDecoration(
+                  hintText: _controller.userSearchMode
+                      ? 'ユーザー名・ユーザーIDで検索'
+                      : _controller.bookSearchTarget.hint,
+                  hintStyle: TextStyle(color: Colors.grey[400]),
+                  prefixIcon: Icon(
+                    _controller.userSearchMode
+                        ? Icons.person_search
+                        : Icons.search,
+                    color: const Color(0xFFD00303),
+                  ),
+                  suffixIcon: _controller.searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: _controller.searchController.clear,
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
                 ),
               ),
             ),
-          ),
+            const Text(
+              'ユーザー検索',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            Switch(
+              value: _controller.userSearchMode,
+              onChanged: _setUserSearchMode,
+            ),
+          ]),
         ],
       ),
     );
@@ -1646,15 +1694,17 @@ class _BookListScreenState extends State<BookListScreen> {
             child: Center(
               child: Column(
                 children: [
-                  const Text(
-                    '書籍データを取得できませんでした。通信状況を確認して再試行してください。',
+                  Text(
+                    results.isEmpty
+                        ? '書籍データを取得できませんでした。通信状況を確認して再試行してください。'
+                        : '追加の書籍データを取得できませんでした。表示中の候補以外も探す場合は再試行してください。',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
                     onPressed: _controller.retrySearchBooks,
                     icon: const Icon(Icons.refresh),
-                    label: const Text('検索を再試行'),
+                    label: Text(results.isEmpty ? '検索を再試行' : '追加の検索を再試行'),
                   ),
                 ],
               ),
@@ -1692,8 +1742,14 @@ class _BookListScreenState extends State<BookListScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('書誌情報：国立国会図書館サーチ／書影・内容紹介・評価：楽天ブックス（取得できる場合）',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
               BookSearchResults(books: results, onTap: _showBookDetailDialog),
               if (!_controller.isSearching &&
+                  !_controller.searchTemporarilyUnavailable &&
                   _controller.canLoadMoreSearchResults)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
@@ -1835,7 +1891,9 @@ class _BookListScreenState extends State<BookListScreen> {
     final postCount = _controller.timelinePosts.length;
     // Genre separators use slots 0 and 1. Subsequent timeline ads receive
     // their own indices starting at 2, with no arbitrary page-wide cap.
-    final adSlots = kIsWeb && timelineAdDisplayReady
+    // The dedicated timeline retains its ads. A five-post Home preview
+    // does not mount another set of the same timeline ad slot IDs.
+    final adSlots = !embedded && kIsWeb && timelineAdDisplayReady
         ? timelineAdSlotCount(postCount)
         : 0;
 
@@ -2393,19 +2451,8 @@ class _PagedBookScrollerState extends State<_PagedBookScroller> {
       return;
     }
 
-    final position = _scrollController.position;
-    if (position.extentBefore > 1) {
-      _isAutoScrolling = true;
-      try {
-        await _scrollController.animateTo(
-          position.minScrollExtent,
-          duration: const Duration(milliseconds: 650),
-          curve: Curves.easeInOutCubic,
-        );
-      } finally {
-        _isAutoScrolling = false;
-      }
-    }
+    // The upstream catalog is exhausted. Stay at the last book instead of
+    // silently replaying the same first page as if it were new titles.
   }
 
   Future<bool> _moveOneBook() async {

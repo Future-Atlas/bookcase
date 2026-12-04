@@ -17,6 +17,30 @@ Book sample(int id, {bool restricted = false, String? title}) => Book(
 );
 
 void main() {
+  test('25 upstream candidates supply multiple ten-card pages without refetching', () async {
+    final requested = <int>[];
+    final repo = BookRepository(
+      stagingRakuten: true,
+      rakutenBookEnricher: (books) async => books,
+      rakutenKeywordPageFetcher: (query, page, count, fields) async {
+        requested.add(page);
+        expect(count, 25);
+        return RakutenKeywordSearchBatch(
+          books: List.generate(count, (i) => sample(i + 1)),
+          hasMore: false,
+        );
+      },
+    );
+    final first = await repo.searchBooksPage('Book', page: 1);
+    final second = await repo.searchBooksPage('Book', page: 2);
+    final third = await repo.searchBooksPage('Book', page: 3);
+    expect([first.books.length, second.books.length, third.books.length], [10, 10, 5]);
+    expect(third.hasMore, isFalse);
+    expect(requested, [1]);
+    expect([...first.books, ...second.books, ...third.books]
+        .map((book) => book.id).toSet().length, 25);
+  });
+
 
   test('publisher zero is replaced by spare title/author books up to ten', () async {
     final pages = <int>[];
@@ -25,7 +49,7 @@ void main() {
       rakutenBookEnricher: (books) async => books,
       rakutenKeywordPageFetcher: (query, upstreamPage, count, fields) async {
         pages.add(upstreamPage);
-        expect(count, 10);
+        expect(count, 25);
         expect(fields, ['author', 'title', 'publisherName']);
         return RakutenKeywordSearchBatch(
           books: [

@@ -26,10 +26,11 @@ test("session guard verifies real JWT and session, ignores client-controlled IP 
   assert.doesNotMatch(code, /check_session_ip_change/);
 });
 
-test("Flutter signs out a revoked session instead of trusting IP change", () => {
+test("Flutter signs out only the revoked session after trusted server detection", () => {
   const code = read("lib/services/supabase_service.dart");
-  assert.match(code, /if \(e\.status == 401\) return revokeCurrentSession\(\)/);
-  assert.match(code, /if \(response\.status == 401\) return revokeCurrentSession\(\)/);
+  assert.match(code, /if \(e\.status == 401\) return _revokeGuardSession\(checkedToken/);
+  assert.match(code, /if \(response\.status == 401\) return _revokeGuardSession\(checkedToken/);
+  assert.match(code, /SignOutScope\.local/);
   assert.match(code, /checkedToken/);
   assert.doesNotMatch(code, /if \(data\['ipChanged'\] == true\)/);
 });
