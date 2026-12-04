@@ -5,6 +5,8 @@ on:
     paths:
       - "supabase/**"
       - ".github/workflows/supabase-*.yaml"
+      - "package.json"
+      - "package-lock.json"
   workflow_dispatch:
 
 jobs:
@@ -45,4 +47,56 @@ jobs:
 
       - name: Stop local Supabase services
         if: always() && steps.setup_supabase.outcome == 'success'
+        run: supabase stop
+
+  # Keep the deployed CLI's existing validation above and also exercise the
+  # exact CLI version in the npm dependency. No hosted project or secrets.
+  validate_package_cli:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve pinned npm Supabase CLI version
+        id: cli_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').devDependencies.supabase")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Setup package Supabase CLI
+        id: setup_package_cli
+        uses: supabase/setup-cli@v3
+        with:
+          version: ${{ steps.cli_version.outputs.version }}
+
+      - name: Verify package CLI version and local deployment guards
+        shell: bash
+        env:
+          EXPECTED_CLI_VERSION: ${{ steps.cli_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(supabase --version)" = "$EXPECTED_CLI_VERSION"
+          node --test test/deployment/*.test.mjs
+          node scripts/deploy-staging-db.mjs check
+          test -f supabase/config.toml
+          test -f supabase/seed.sql
+
+      - name: Start local Supabase services
+        run: supabase start
+
+      - name: Reset local DB with migrations and seed
+        run: supabase db reset
+
+      - name: Run RLS tests
+        run: supabase test db
+
+      - name: Stop local Supabase services
+        if: always() && steps.setup_package_cli.outcome == 'success'
         run: supabase stop
