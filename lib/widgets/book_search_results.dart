@@ -41,6 +41,7 @@ class BookSearchResults extends StatelessWidget {
               itemCount: (books.length - start).clamp(0, 10),
               itemBuilder: (context, index) => BookCard(
                 book: books[start + index],
+                rakutenSearchOnly: true,
                 width: double.infinity,
                 onTap: () => onTap(books[start + index]),
               ),

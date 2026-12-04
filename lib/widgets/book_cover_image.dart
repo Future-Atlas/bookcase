@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../api/rakuten_api.dart';
 
 import '../models/book.dart';
 import '../api/official_publisher_covers.dart';
@@ -11,11 +13,13 @@ class BookCoverImage extends StatelessWidget {
     required this.book,
     this.width,
     this.height,
+    this.rakutenSearchOnly = false,
   });
 
   final Book book;
   final double? width;
   final double? height;
+  final bool rakutenSearchOnly;
 
   static bool isSafeRemoteCover(String url) {
     final parsed = Uri.tryParse(url.trim());
@@ -109,9 +113,14 @@ class BookCoverImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final approvedUrl = approvedCoverUrl(book);
+    final product = RakutenApi.searchCoverProductUri(book.coverAttributionUrl);
+    final exactRakuten = book.coverSource == 'rakuten' &&
+        RakutenApi.attachSearchCover(book, book) != null;
+    final approvedUrl = rakutenSearchOnly
+        ? (exactRakuten ? book.coverUrl.trim() : null)
+        : approvedCoverUrl(book);
     if (approvedUrl == null) return _placeholder(context);
-    return Image.network(
+    final image = Image.network(
       approvedUrl,
       // Neither publisher permits arbitrarily cropping its original artwork.
       // Keep the entire jacket visible, regardless of surrounding card shape.
@@ -137,5 +146,36 @@ class BookCoverImage extends StatelessWidget {
         );
       },
     );
+    if (!exactRakuten || product == null || book.catalogSource != 'ndl') {
+      return image;
+    }
+    // Keep the normal book-card tap, with a separate exact product link
+    // for Rakuten artwork. Do not overlay or crop the jacket.
+    return LayoutBuilder(builder: (context, bounds) {
+      final link = Semantics(
+        link: true,
+        child: InkWell(
+          onTap: () async {
+            try {
+              await launchUrl(product, webOnlyWindowName: '_blank');
+            } catch (_) {}
+          },
+          child: const Padding(
+            padding: EdgeInsets.symmetric(vertical: 2),
+            child: Text('楽天ブックス ↗',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 9, decoration: TextDecoration.underline)),
+          ),
+        ),
+      );
+      if (!bounds.hasBoundedHeight) {
+        return Column(mainAxisSize: MainAxisSize.min, children: [image, link]);
+      }
+      if (bounds.maxHeight < 30) return const SizedBox.shrink();
+      return Column(children: [
+        Expanded(child: image),
+        link,
+      ]);
+    });
   }
 }

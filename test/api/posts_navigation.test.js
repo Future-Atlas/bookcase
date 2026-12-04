@@ -15,7 +15,9 @@ test("timeline, home and profile are provided by the persistent footer", () => {
   assert.match(main, /bottomNavigationBar: _currentScreenIndex == 0 \|\|\s*_currentScreenIndex == 1/);
   assert.match(main, /_currentScreenIndex == 5 && _viewedProfileId != null/);
   assert.match(main, /accentColor: headerColor/);
-  assert.match(main, /onTimeline: \(\) => Navigator\.of\(context\)\.pushNamed\('\/posts'\)/);
+  assert.match(main, /onTimeline: \(\) => Navigator\.of\(context\)\.pushNamed\(\s*'\/posts',/);
+  assert.match(main, /arguments: _currentScreenIndex == 0 \? 'from-home' : null/);
+  assert.match(timeline, /if \(returnToHome && navigator\.canPop\(\)\) \{\s*navigator\.pop\(\);/);
   assert.match(timeline, /bottomNavigationBar: PrimaryBottomNavigation\(/);
   assert.match(footer, /ValueKey\('timeline-double-arrow-down'\)/);
   assert.match(footer, /_TimelineDoubleArrowDownPainter/);
@@ -38,7 +40,8 @@ test("home CTA uses タイムラインを見る and routes to the existing publi
 
   assert.match(home, /PublicPostsLink\(\s*foregroundColor:/);
   assert.match(link, /label: const Text\('タイムラインを見る'\)/);
-  assert.match(routes, /if \(segments\.length == 1\) \{\s*screen = const PublicPostsScreen\(\);/);
+  assert.match(routes, /if \(segments\.length == 1\) \{\s*screen = PublicPostsScreen\(/);
+  assert.match(routes, /returnToHome: settings\.arguments == 'from-home'/);
   assert.match(main, /onGenerateRoute: publicPostRoute,/);
   assert.match(routes, /title: const Text\('タイムライン'\)/);
   assert.match(home, /sectionHeading: true/);
@@ -46,7 +49,21 @@ test("home CTA uses タイムラインを見る and routes to the existing publi
     home,
     /if \(widget\.timelineOnly\)[\s\S]*?_buildTimeline\(\s*height: constraints\.maxHeight,\s*embedded: false,/,
   );
-  assert.match(home, /_buildTimeline\(\),/);
+  assert.match(home, /sectionHeading: true[\s\S]*?_buildTimeline\(\),[\s\S]*?PublicPostsLink\(/);
+  assert.match(home, /showHomeTimeline: widget\.initialGenre == null/);
+  const controller = read("lib/controllers/book_list_controller.dart");
+  assert.match(controller, /if \(_timelineOnly\) \{[\s\S]*?await _loadTimeline\(\);\s*return;/);
+  assert.match(controller, /final timelineLoad = _showHomeTimeline\s*\? _loadTimeline\(\)/);
+  assert.match(controller, /fetchTimelinePosts\(homePreview: !_timelineOnly\)/);
+  assert.match(controller, /fetchRepliesForPosts\(\s*posts\.map\(/);
+  assert.match(controller, /timelinePosts = posts;\s*timelineReplies = replies;/);
+  const service = read("lib/services/supabase_service.dart");
+  const preview = service.slice(service.indexOf("static const homeTimelinePreviewLimit"), service.indexOf("Future<List<Post>> fetchPostsForBook"));
+  assert.match(preview, /homeTimelinePreviewLimit = 5/);
+  assert.match(preview, /homeTimelinePreviewCandidateLimit = 30/);
+  assert.match(preview, /_filterPostsForCurrentViewer\(enriched\)[\s\S]*?_arrangeTimelinePosts\(visible\)[\s\S]*?ranked\.take\(homeTimelinePreviewLimit\)/);
+  assert.equal((preview.match(/query\.limit\(homeTimelinePreviewCandidateLimit\)/g) || []).length, 2);
+  assert.match(home, /!embedded && kIsWeb && timelineAdDisplayReady/);
   assert.match(home, /if \(!embedded\) \{\s*return SizedBox\(/);
   // No extra login or authentication requirement is introduced by the shortcut.
   assert.doesNotMatch(link, /isAuthenticated|login|token|authGate/);
