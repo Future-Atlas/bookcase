@@ -27,6 +27,7 @@ class ProfileBookSearchScreen extends StatefulWidget {
 class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _lastInput = '';
+  Timer? _searchDebounce;
   bool _wasComposing = false;
   BookSearchTarget _searchTarget = BookSearchTarget.title;
   List<Book> _results = [];
@@ -51,6 +52,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   void dispose() {
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    _activeSearch?.cancel();
     _searchController
       ..removeListener(_scheduleSearch)
       ..dispose();
@@ -61,12 +65,15 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     final value = _searchController.value;
     final query = value.text.trim();
     final composing = value.composing.isValid && !value.composing.isCollapsed;
-    if (query == _lastInput && composing == _wasComposing) return;
-    _lastInput = query;
+    if (value.text == _lastInput && composing == _wasComposing) return;
+    _lastInput = value.text;
     _wasComposing = composing;
     // Invalidate any outstanding page immediately when input changes.
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    _activeSearch?.cancel();
     if (composing) {
       setState(() {
         _results = [];
@@ -91,7 +98,27 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       });
       return;
     }
-    _startSearch(query);
+    // Reflect the pending query immediately, but defer network work until
+    // Enter or the full idle interval. Do not show a false empty-result state.
+    setState(() {
+      _results = [];
+      _activeSearch = null;
+      _hasSearched = true;
+      _isSearching = true;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _searchUnavailable = false;
+    });
+    _searchDebounce = Timer(bookSearchIdleDelay, () => _startSearch(query));
+  }
+
+  void _submitSearch() {
+    if (_wasComposing) return;
+    if (_searchDebounce?.isActive == true) {
+      _startSearch(_searchController.text.trim());
+    } else if (_searchUnavailable) {
+      _retryFailedPage();
+    }
   }
 
   void _setSearchTarget(BookSearchTarget target) {
@@ -99,6 +126,9 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
     setState(() => _searchTarget = target);
     _searchGeneration++;
     _bookSearchQueue.cancelPending();
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    _activeSearch?.cancel();
     final query = _searchController.text.trim();
     if (query.isEmpty || _wasComposing) {
       setState(() {
@@ -116,6 +146,10 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   void _startSearch(String query) {
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    if (!mounted || query.isEmpty || _wasComposing) return;
+    _activeSearch?.cancel();
     final generation = ++_searchGeneration;
     setState(() {
       _results = [];
@@ -298,11 +332,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                     controller: _searchController,
                     autofocus: true,
                     textInputAction: TextInputAction.search,
-                    onSubmitted: (_) {
-                      if (_wasComposing) return;
-                      // Committed input has already started the search.
-                      if (_searchUnavailable) _retryFailedPage();
-                    },
+                    onSubmitted: (_) => _submitSearch(),
                     style: const TextStyle(color: Colors.black87),
                     decoration: InputDecoration(
                       hintText: _searchTarget.hint,

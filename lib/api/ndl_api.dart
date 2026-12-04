@@ -71,16 +71,18 @@ class NdlApi {
     int start = 1,
     int count = 20,
     String genre = '',
+    Future<void>? abortTrigger,
   }) async {
     if (start < 1 || count < 1 || count > 500 || start + count > 501) {
       return const NdlSearchBatch(books: [], rawCount: 0, hasMore: false);
     }
     try {
-      final response = await http.get(searchUri(
+      final uri = searchUri(
         any: any, title: title, creator: creator, publisher: publisher,
         isbn: isbn, ndc: ndc, from: from, until: until,
         provider: provider, start: start, count: count,
-      )).timeout(const Duration(seconds: 22));
+      );
+      final response = await _getSearchResponse(uri, abortTrigger);
       if (response.statusCode != 200) {
         // A proxy or catalog HTTP error is never proof that no books match.
         // In particular, 400/403 responses must not be shown as empty data.
@@ -98,6 +100,22 @@ class NdlApi {
         books: [], rawCount: 0, hasMore: false,
         temporarilyUnavailable: true,
       );
+    }
+  }
+
+  static Future<http.Response> _getSearchResponse(
+    Uri uri, Future<void>? abortTrigger,
+  ) async {
+    const timeout = Duration(seconds: 22);
+    if (abortTrigger == null) return http.get(uri).timeout(timeout);
+    final client = http.Client();
+    try {
+      final request = http.AbortableRequest('GET', uri, abortTrigger: abortTrigger);
+      return await client.send(request)
+          .then(http.Response.fromStream)
+          .timeout(timeout);
+    } finally {
+      client.close();
     }
   }
 
