@@ -462,4 +462,112 @@ void main() {
     expect(retry.books.length, 10);
     expect(retry.temporarilyUnavailable, isFalse);
   });
+
+  // Preserve provider-independent regression coverage from the former
+  // production search implementation while using the current NDL contract.
+  test('selected metadata helper still distinguishes publisher and author fields', () {
+    final titleOnly = candidate(1, title: '講談社の歴史');
+    final authorOnly = candidate(2, author: '講談社編集部');
+    final publisherOnly = candidate(3, publisher: '講談社');
+    expect(BookRepository.matchesSearchQuery(titleOnly, '講談',
+        target: BookSearchTarget.publisher), isFalse);
+    expect(BookRepository.matchesSearchQuery(authorOnly, '講談',
+        target: BookSearchTarget.publisher), isFalse);
+    expect(BookRepository.matchesSearchQuery(publisherOnly, '講談',
+        target: BookSearchTarget.publisher), isTrue);
+    final title = candidate(4, title: '村上春樹を読む');
+    final author = candidate(5, title: 'ノルウェイの森', author: '村上春樹');
+    expect(BookRepository.matchesSearchQuery(title, '村上',
+        target: BookSearchTarget.author), isFalse);
+    expect(BookRepository.matchesSearchQuery(author, '村上',
+        target: BookSearchTarget.author), isTrue);
+    expect(BookRepository.matchesSearchQuery(author, '村上',
+        target: BookSearchTarget.title), isFalse);
+    expect(BookRepository.matchesSearchQuery(title, '村上',
+        target: BookSearchTarget.title), isTrue);
+    expect(BookRepository.matchesSearchQuery(candidate(6, title: 'ONE-PIECE'),
+        'ONE PIECE'), isTrue);
+    expect(BookRepository.matchesSearchQuery(candidate(7, title: '夏目漱石'),
+        '村上'), isFalse);
+  });
+
+  test('NDL publishes safe partial results before the next window returns', () async {
+    final nextStarted = Completer<void>();
+    final nextResponse = Completer<NdlSearchBatch>();
+    final requests = <int>[];
+    final shown = <Book>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) {
+        requests.add(start);
+        if (start == 1) {
+          return Future.value(NdlSearchBatch(
+            books: [candidate(1), candidate(2, adult: true)],
+            rawCount: 50, hasMore: true,
+          ));
+        }
+        if (!nextStarted.isCompleted) nextStarted.complete();
+        return nextResponse.future;
+      },
+    );
+    final work = repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: shown.addAll);
+    try {
+      await nextStarted.future.timeout(const Duration(seconds: 2));
+      expect(requests, [1, 51]);
+      expect(shown.map((b) => b.id), ['book-1']);
+      nextResponse.complete(batch(List.generate(12, (i) => candidate(i + 3))));
+      final result = await work;
+      expect(result.books.length, 10);
+      expect(shown.length, 10);
+      expect(shown.map((b) => b.id).toSet().length, 10);
+      expect(requests, [1, 51]);
+    } finally {
+      if (!nextResponse.isCompleted) nextResponse.complete(empty);
+      await work;
+    }
+  });
+
+  test('exhausted NDL sources are a normal empty result, not an outage', () async {
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (_, __, ___, ____, _____) async => empty,
+    );
+    final result = await repo.createProgressiveSearch('村上', target: BookSearchTarget.title)
+        .loadNext(isCancelled: () => false, onBooks: (_) => fail('unexpected book'));
+    expect(result.books, isEmpty);
+    expect(result.hasMore, isFalse);
+    expect(result.temporarilyUnavailable, isFalse);
+  });
+
+  test('NDL partial results survive an outage and retry fills only remaining slots', () async {
+    var outage = true;
+    final requests = <int>[];
+    final repo = BookRepository(
+      rakutenBookEnricher: (books) async => books,
+      fieldFetcher: (field, term, provider, start, count) async {
+        requests.add(start);
+        if (start == 1) {
+          return NdlSearchBatch(books: [candidate(1)], rawCount: 50, hasMore: true);
+        }
+        if (outage) {
+          return const NdlSearchBatch(books: [], rawCount: 0, hasMore: false,
+              temporarilyUnavailable: true);
+        }
+        return batch(List.generate(20, (i) => candidate(i + 2)));
+      },
+    );
+    final session = repo.createProgressiveSearch('村上', target: BookSearchTarget.title);
+    final shown = <Book>[];
+    final first = await session.loadNext(isCancelled: () => false, onBooks: shown.addAll);
+    expect(first.books.map((b) => b.id), ['book-1']);
+    expect(first.temporarilyUnavailable, isTrue);
+    expect(requests, [1, 51]);
+    outage = false;
+    final retry = await session.loadNext(isCancelled: () => false, onBooks: shown.addAll);
+    expect(retry.books.length, 9);
+    expect(retry.temporarilyUnavailable, isFalse);
+    expect(requests, [1, 51, 51]);
+    expect(shown.map((b) => b.id).toSet().length, 10);
+  });
 }
