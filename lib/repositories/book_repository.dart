@@ -1017,7 +1017,7 @@ class BookSearchSession {
     return [
       for (final book in group)
         if (safe.containsKey(book.id))
-          _reuseCachedSearchCover(book.copyWith(
+          _reuseCachedSearchSupplement(book.copyWith(
             coverUrl: '', coverSource: '', coverAttributionUrl: '',
             adultContentFlag: safe[book.id]!.adultContentFlag,
             ageRatingSource: safe[book.id]!.ageRatingSource,
@@ -1025,7 +1025,7 @@ class BookSearchSession {
     ];
   }
 
-  Book _reuseCachedSearchCover(Book book) {
+  Book _reuseCachedSearchSupplement(Book book) {
     // Test/alternate transports retain their own lookup behavior.
     if (_repository.searchCoverFetcher != null) return book;
     final cached = RakutenApi.cachedSearchCoverByIsbn(book.isbn);
@@ -1033,7 +1033,7 @@ class BookSearchSession {
         (!_repository.allowAdultContent && ContentSafetyService.isAdultBook(cached))) {
       return book;
     }
-    return RakutenApi.attachSearchCover(book, cached) ?? book;
+    return RakutenApi.attachSearchSupplement(book, cached) ?? book;
   }
 
   Future<void> _drainCovers() async {
@@ -1051,10 +1051,10 @@ class BookSearchSession {
           if (job.cancelled() || cover == null) continue;
           if (!_repository.allowAdultContent &&
               ContentSafetyService.isAdultBook(cover)) continue;
-          final updated = RakutenApi.attachSearchCover(job.book, cover);
+          final updated = RakutenApi.attachSearchSupplement(job.book, cover);
           if (updated != null) job.publish(updated);
         } catch (_) {
-          // An absent or slow jacket must never block the catalogue.
+          // Absent or slow supplementary data must never block the catalogue.
         }
       }
     } finally {
@@ -1064,8 +1064,8 @@ class BookSearchSession {
 
   /// Fetch at most 50 NDL candidates at a time, retain unused results, and
   /// request the next raw window only when the pending queue cannot fill a
-  /// display page. Publish ten books at a time by default and fetch jackets
-  /// only after publication.
+  /// display page. Publish ten books at a time by default and fetch optional
+  /// Rakuten data only after publication.
   Future<BookSearchBatch> loadNext({
     int count = 10,
     required bool Function() isCancelled,
@@ -1094,7 +1094,7 @@ class BookSearchSession {
             onBooks(safe);
             if (onCover != null && !isCancelled()) {
               for (final book in safe) {
-                if (book.coverUrl.isNotEmpty) continue;
+                if (book.rakutenSupplementUrl.isNotEmpty) continue;
                 _covers.add((book: book, cancelled: isCancelled, publish: onCover));
               }
               unawaited(_drainCovers());

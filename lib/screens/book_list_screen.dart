@@ -767,7 +767,7 @@ class _BookListScreenState extends State<BookListScreen> {
                                 children: [
                                   ...List.generate(5, (index) {
                                     final isFilled =
-                                        index < book.ratingAvg.floor();
+                                        book.hasReviewRating && index < book.ratingAvg.floor();
                                     return Icon(
                                       isFilled ? Icons.star : Icons.star_border,
                                       color: const Color(0xFFE0B400),
@@ -776,7 +776,7 @@ class _BookListScreenState extends State<BookListScreen> {
                                   }),
                                   SizedBox(width: isNarrow ? 8 : 12),
                                   Text(
-                                    book.ratingAvg.toStringAsFixed(1),
+                                    book.hasReviewRating ? book.ratingAvg.toStringAsFixed(1) : '評価なし',
                                     style: TextStyle(
                                       color: Color(0xFFE0B400),
                                       fontSize: isNarrow ? 20 : 52 / 2,
@@ -1744,7 +1744,7 @@ class _BookListScreenState extends State<BookListScreen> {
             children: [
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
-                child: Text('書誌情報：国立国会図書館サーチ／書影：楽天ブックス',
+                child: Text('書誌情報：国立国会図書館サーチ／書影・内容紹介・評価：楽天ブックス（取得できる場合）',
                     style: TextStyle(fontSize: 11, color: Colors.grey)),
               ),
               BookSearchResults(books: results, onTap: _showBookDetailDialog),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/book.dart';
 import 'book_cover_image.dart';
+import 'rakuten_supplement_credit.dart';
 
 class BookCard extends StatefulWidget {
   final Book book;
@@ -150,14 +151,24 @@ class _BookCardState extends State<BookCard> {
                                     size: 12,
                                   ),
                                   const SizedBox(width: 2),
-                                  Text(
-                                    widget.rakutenSearchOnly
-                                        ? '—'
-                                        : widget.book.ratingAvg.toStringAsFixed(1),
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                                  Flexible(
+                                    child: widget.rakutenSearchOnly &&
+                                            widget.book.rakutenSupplementUrl.isNotEmpty
+                                        ? RakutenSupplementCredit(
+                                            book: widget.book,
+                                            label: widget.book.hasReviewRating
+                                                ? '楽天 ' + widget.book.ratingAvg.toStringAsFixed(1)
+                                                : '楽天 —',
+                                          )
+                                        : Text(
+                                            widget.book.hasReviewRating
+                                                ? widget.book.ratingAvg.toStringAsFixed(1)
+                                                : '—',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
                                   ),
                                 ],
                               ),

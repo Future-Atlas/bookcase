@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../models/book.dart';
 import '../widgets/book_cover_image.dart';
+import '../widgets/rakuten_supplement_credit.dart';
 import '../widgets/book_search_target_button.dart';
 import '../repositories/book_repository.dart';
 import '../utils/latest_book_search_queue.dart';
@@ -441,6 +442,15 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                       ),
                       const SizedBox(height: 4),
                       const Text('書誌情報：国立国会図書館サーチ', style: TextStyle(fontSize: 10, color: Colors.black54)),
+                      if (book.hasReviewRating)
+                        Text('楽天の評価：' + book.ratingAvg.toStringAsFixed(1) +
+                            '（' + book.reviewCount.toString() + '件）',
+                            style: const TextStyle(fontSize: 12, color: Colors.black87)),
+                      if (book.description.trim().isNotEmpty)
+                        Text(book.description, maxLines: 2, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                      if (book.rakutenSupplementUrl.isNotEmpty)
+                        RakutenSupplementCredit(book: book, label: '情報提供：楽天ブックス ↗'),
                       const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
