@@ -5,7 +5,10 @@ import 'package:provider/provider.dart';
 
 import '../models/book.dart';
 import '../widgets/book_cover_image.dart';
+import '../widgets/rakuten_supplement_credit.dart';
+import '../widgets/book_search_target_button.dart';
 import '../repositories/book_repository.dart';
+import '../utils/latest_book_search_queue.dart';
 import '../services/supabase_service.dart';
 import '../widgets/post_composer_dialog.dart';
 import '../widgets/book_action_label.dart';
@@ -23,17 +26,18 @@ class ProfileBookSearchScreen extends StatefulWidget {
 
 class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
-  Timer? _debounce;
+  String _lastInput = '';
+  bool _wasComposing = false;
+  BookSearchTarget _searchTarget = BookSearchTarget.title;
   List<Book> _results = [];
   bool _isSearching = false;
   bool _hasSearched = false;
   bool _isLoadingMore = false;
   bool _hasMore = false;
   bool _searchUnavailable = false;
-  int _nextPage = 1;
-  BookRepository? _activeRepository;
-  String _activeQuery = '';
+  BookSearchSession? _activeSearch;
   int _searchGeneration = 0;
+  final _bookSearchQueue = LatestBookSearchQueue();
   final Map<String, Future<bool>> _readStatusFutures = {};
   final Map<String, Future<bool>> _wantedStatusFutures = {};
 
@@ -45,7 +49,8 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
+    _searchGeneration++;
+    _bookSearchQueue.cancelPending();
     _searchController
       ..removeListener(_scheduleSearch)
       ..dispose();
@@ -53,10 +58,27 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   void _scheduleSearch() {
-    _debounce?.cancel();
-    // Invalidate any outstanding page before the next debounce fires.
+    final value = _searchController.value;
+    final query = value.text.trim();
+    final composing = value.composing.isValid && !value.composing.isCollapsed;
+    if (query == _lastInput && composing == _wasComposing) return;
+    _lastInput = query;
+    _wasComposing = composing;
+    // Invalidate any outstanding page immediately when input changes.
     _searchGeneration++;
-    final query = _searchController.text.trim();
+    _bookSearchQueue.cancelPending();
+    if (composing) {
+      setState(() {
+        _results = [];
+        _activeSearch = null;
+        _hasSearched = false;
+        _isSearching = false;
+        _isLoadingMore = false;
+        _hasMore = false;
+        _searchUnavailable = false;
+      });
+      return;
+    }
     if (query.isEmpty) {
       setState(() {
         _results = [];
@@ -64,19 +86,36 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
         _isLoadingMore = false;
         _hasMore = false;
         _searchUnavailable = false;
-        _activeRepository = null;
-        _activeQuery = '';
-        _nextPage = 1;
+        _activeSearch = null;
         _hasSearched = false;
       });
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 450), () {
-      _search(query);
-    });
+    _startSearch(query);
   }
 
-  Future<void> _search(String query) async {
+  void _setSearchTarget(BookSearchTarget target) {
+    if (_searchTarget == target) return;
+    setState(() => _searchTarget = target);
+    _searchGeneration++;
+    _bookSearchQueue.cancelPending();
+    final query = _searchController.text.trim();
+    if (query.isEmpty || _wasComposing) {
+      setState(() {
+        _activeSearch = null;
+        _results = [];
+        _hasMore = false;
+        _isSearching = false;
+        _isLoadingMore = false;
+        _searchUnavailable = false;
+        _hasSearched = false;
+      });
+      return;
+    }
+    _startSearch(query);
+  }
+
+  void _startSearch(String query) {
     final generation = ++_searchGeneration;
     setState(() {
       _results = [];
@@ -84,23 +123,41 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
       _isLoadingMore = false;
       _hasMore = false;
       _searchUnavailable = false;
-      _nextPage = 1;
-      _activeQuery = query;
+      _activeSearch = null;
       _hasSearched = true;
     });
+    unawaited(_bookSearchQueue.submit(() => _search(query, generation)));
+  }
+
+  Future<void> _search(String query, int generation) async {
+    if (!mounted || generation != _searchGeneration) return;
     try {
       final service = Provider.of<SupabaseService>(context, listen: false);
       final allowAdultContent = await service.canViewAdultContent();
       if (!mounted || generation != _searchGeneration) return;
       final repository = BookRepository(allowAdultContent: allowAdultContent);
-      _activeRepository = repository;
-      final batch = await repository.searchBooksPage(query, page: 1, count: 10);
+      final session = repository.createProgressiveSearch(
+        query, target: _searchTarget,
+      );
+      _activeSearch = session;
+      final batch = await session.loadNext(
+        count: 10,
+        isCancelled: () => !mounted || generation != _searchGeneration,
+        onBooks: (books) {
+          if (!mounted || generation != _searchGeneration) return;
+          setState(() => _results.addAll(books));
+        },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
+        },
+      );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
-        _results = batch.books;
         _hasMore = batch.hasMore && !batch.temporarilyUnavailable;
         _searchUnavailable = batch.temporarilyUnavailable;
-        _nextPage = 2;
         _isSearching = false;
       });
     } catch (_) {
@@ -114,14 +171,29 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   Future<void> _loadMore() async {
-    final repo = _activeRepository;
-    if (repo == null || !_hasMore || _isSearching || _isLoadingMore) return;
+    final session = _activeSearch;
+    if (session == null || !_hasMore || _isSearching || _isLoadingMore) return;
     final generation = _searchGeneration;
-    final page = _nextPage;
     setState(() => _isLoadingMore = true);
+    await _bookSearchQueue.submit(() => _loadMorePage(session, generation));
+  }
+
+  Future<void> _loadMorePage(BookSearchSession session, int generation) async {
+    if (!mounted || generation != _searchGeneration) return;
     try {
-      final batch = await repo.searchBooksPage(
-        _activeQuery, page: page, count: 10,
+      final batch = await session.loadNext(
+        count: 10,
+        isCancelled: () => !mounted || generation != _searchGeneration,
+        onBooks: (books) {
+          if (!mounted || generation != _searchGeneration) return;
+          setState(() => _results.addAll(books));
+        },
+        onCover: (book) {
+          if (!mounted || generation != _searchGeneration) return;
+          final index = _results.indexWhere((item) => item.id == book.id);
+          if (index < 0) return;
+          setState(() => _results[index] = book);
+        },
       );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -129,10 +201,8 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
           _searchUnavailable = true;
           _hasMore = false;
         } else {
-          final seen = _results.map((book) => book.id).toSet();
-          _results.addAll(batch.books.where((book) => seen.add(book.id)));
           _hasMore = batch.hasMore;
-          _nextPage = page + 1;
+          _searchUnavailable = false;
         }
         _isLoadingMore = false;
       });
@@ -148,8 +218,8 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
   void _retryFailedPage() {
     if (!_searchUnavailable || _isSearching || _isLoadingMore) return;
-    if (_results.isEmpty) {
-      _search(_searchController.text.trim());
+    if (_activeSearch == null) {
+      _startSearch(_searchController.text.trim());
       return;
     }
     // Keep the existing results and repeat the page that did not load.
@@ -216,37 +286,47 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: TextField(
-                controller: _searchController,
-                autofocus: true,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (value) {
-                  _debounce?.cancel();
-                  final query = value.trim();
-                  if (query.isNotEmpty) _search(query);
-                },
-                style: const TextStyle(color: Colors.black87),
-                decoration: InputDecoration(
-                  hintText: '本の名前・著者名を入力',
-                  hintStyle: const TextStyle(color: Colors.black45),
-                  prefixIcon: const Icon(Icons.search, color: Colors.black54),
-                  suffixIcon: _searchController.text.isEmpty
-                      ? null
-                      : IconButton(
-                          onPressed: _searchController.clear,
-                          icon: const Icon(Icons.clear, color: Colors.black54),
-                        ),
-                  filled: true,
-                  fillColor: Colors.white,
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.black54),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BookSearchTargetButton(
+                    target: _searchTarget,
+                    onChanged: _setSearchTarget,
                   ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.black, width: 2),
-                  ),
-                ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) {
+                      if (_wasComposing) return;
+                      // Committed input has already started the search.
+                      if (_searchUnavailable) _retryFailedPage();
+                    },
+                    style: const TextStyle(color: Colors.black87),
+                    decoration: InputDecoration(
+                      hintText: _searchTarget.hint,
+                      hintStyle: const TextStyle(color: Colors.black45),
+                      prefixIcon: const Icon(Icons.search, color: Colors.black54),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              onPressed: _searchController.clear,
+                              icon: const Icon(Icons.clear, color: Colors.black54),
+                            ),
+                      filled: true,
+                      fillColor: Colors.white,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.black54),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.black, width: 2),
+                      ),
+                    ),
+              ),
+                ],
               ),
             ),
             Expanded(child: _buildSearchBody()),
@@ -257,7 +337,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
   }
 
   Widget _buildSearchBody() {
-    if (_isSearching) {
+    if ((_isSearching || _isLoadingMore) && _results.isEmpty) {
       return const Center(
         child: CircularProgressIndicator(color: Color(0xFFFF3B30)),
       );
@@ -275,7 +355,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                 children: [
                   const Text('書籍の取得に失敗しました。再試行してください。'),
                   TextButton(
-                    onPressed: () => _search(_searchController.text.trim()),
+                    onPressed: _retryFailedPage,
                     child: const Text('再試行'),
                   ),
                 ],
@@ -303,11 +383,11 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
 
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-      itemCount: _results.length + (_hasMore || _isLoadingMore || _searchUnavailable ? 1 : 0),
+      itemCount: _results.length + (_hasMore || _isSearching || _isLoadingMore || _searchUnavailable ? 1 : 0),
       separatorBuilder: (context, index) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         if (index == _results.length) {
-          if (_isLoadingMore) {
+          if (_isSearching || _isLoadingMore) {
             return const Center(child: CircularProgressIndicator());
           }
           return Center(
@@ -316,7 +396,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                   ? _retryFailedPage
                   : _loadMore,
               icon: Icon(_searchUnavailable ? Icons.refresh : Icons.expand_more),
-              label: Text(_searchUnavailable ? '再試行' : 'さらに10件読み込む'),
+              label: Text(_searchUnavailable ? '追加の書籍を再試行' : 'さらに10件読み込む'),
             ),
           );
         }
@@ -333,7 +413,7 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                   width: 72,
                   height: 104,
                   color: Colors.grey[300],
-                  child: BookCoverImage(book: book),
+                  child: BookCoverImage(book: book, rakutenSearchOnly: true),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -360,7 +440,18 @@ class _ProfileBookSearchScreenState extends State<ProfileBookSearchScreen> {
                           fontSize: 12,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 4),
+                      const Text('書誌情報：国立国会図書館サーチ', style: TextStyle(fontSize: 10, color: Colors.black54)),
+                      if (book.hasReviewRating)
+                        Text('楽天の評価：' + book.ratingAvg.toStringAsFixed(1) +
+                            '（' + book.reviewCount.toString() + '件）',
+                            style: const TextStyle(fontSize: 12, color: Colors.black87)),
+                      if (book.description.trim().isNotEmpty)
+                        Text(book.description, maxLines: 2, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                      if (book.rakutenSupplementUrl.isNotEmpty)
+                        RakutenSupplementCredit(book: book, label: '情報提供：楽天ブックス ↗'),
+                      const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [

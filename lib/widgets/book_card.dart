@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/book.dart';
 import 'book_cover_image.dart';
+import 'rakuten_supplement_credit.dart';
 
 class BookCard extends StatefulWidget {
   final Book book;
@@ -11,6 +12,7 @@ class BookCard extends StatefulWidget {
   final double marginRight;
   final double marginBottom;
   final bool showDescription;
+  final bool rakutenSearchOnly;
   final int descriptionMaxLines;
 
   const BookCard({
@@ -23,6 +25,7 @@ class BookCard extends StatefulWidget {
     this.marginRight = 16,
     this.marginBottom = 12,
     this.showDescription = false,
+    this.rakutenSearchOnly = false,
     this.descriptionMaxLines = 2,
   });
 
@@ -105,7 +108,7 @@ class _BookCardState extends State<BookCard> {
                     height: cardHeight * widget.coverHeightRatio,
                     child: Hero(
                       tag: 'book-cover-${widget.book.id}',
-                      child: BookCoverImage(book: widget.book),
+                      child: BookCoverImage(book: widget.book, rakutenSearchOnly: widget.rakutenSearchOnly),
                     ),
                   ),
                   Align(
@@ -148,12 +151,24 @@ class _BookCardState extends State<BookCard> {
                                     size: 12,
                                   ),
                                   const SizedBox(width: 2),
-                                  Text(
-                                    widget.book.ratingAvg.toStringAsFixed(1),
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                                  Flexible(
+                                    child: widget.rakutenSearchOnly &&
+                                            widget.book.rakutenSupplementUrl.isNotEmpty
+                                        ? RakutenSupplementCredit(
+                                            book: widget.book,
+                                            label: widget.book.hasReviewRating
+                                                ? '楽天 ' + widget.book.ratingAvg.toStringAsFixed(1)
+                                                : '楽天 —',
+                                          )
+                                        : Text(
+                                            widget.book.hasReviewRating
+                                                ? widget.book.ratingAvg.toStringAsFixed(1)
+                                                : '—',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
                                   ),
                                 ],
                               ),

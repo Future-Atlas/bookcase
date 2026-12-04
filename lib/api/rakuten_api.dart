@@ -90,6 +90,34 @@ class RakutenApi {
     return variants.where((value) => value.isNotEmpty).toList();
   }
 
+  /// Additional spellings for a kana-only title or author query.
+  /// Keep the original first, including whitespace, middle dots and long
+  /// vowel marks. Never turn mixed kanji/kana text such as 蜘蛛の糸 into 蜘蛛ノ糸.
+  /// This is generic script conversion, not a work-specific alias dictionary.
+  static List<String> buildKanaSearchKeywordVariants(String keyword) {
+    final original = keyword.trim();
+    if (original.isEmpty) return const [];
+    final variants = <String>{original};
+    final hiraganaOnly = RegExp(r'^[ぁ-ゖゝゞー・･\s\u3000]+$').hasMatch(original);
+    final katakanaOnly = RegExp(r'^[ァ-ヶヽヾー・･\s\u3000]+$').hasMatch(original);
+    if (hiraganaOnly || katakanaOnly) {
+      variants.add(String.fromCharCodes(original.runes.map((codePoint) {
+        if (hiraganaOnly &&
+            ((codePoint >= 0x3041 && codePoint <= 0x3096) ||
+                codePoint == 0x309D || codePoint == 0x309E)) {
+          return codePoint + 0x60;
+        }
+        if (katakanaOnly &&
+            ((codePoint >= 0x30A1 && codePoint <= 0x30F6) ||
+                codePoint == 0x30FD || codePoint == 0x30FE)) {
+          return codePoint - 0x60;
+        }
+        return codePoint;
+      })));
+    }
+    return variants.toList(growable: false);
+  }
+
   /// The total-search endpoint already searches title, author and publisher.
   /// Only add a generic hiragana-to-katakana spelling for all-hiragana input;
   /// mixed Japanese such as `蜘蛛の` must not be changed to the unnatural
@@ -110,6 +138,43 @@ class RakutenApi {
       variants.add(katakana);
     }
     return variants.toList(growable: false);
+  }
+
+  // Compare the actual metadata rather than treating any broad hit as useful.
+  // In particular, a book mentioning an author in its title is not a good
+  // substitute for books by that author.
+  static String _matchKey(String value) {
+    final folded = String.fromCharCodes(value.runes.map((code) {
+      if (code >= 0xFF01 && code <= 0xFF5E) return code - 0xFEE0;
+      if (code >= 0x30A1 && code <= 0x30F6) return code - 0x60;
+      return code;
+    }));
+    return folded.toLowerCase().replaceAll(RegExp(r'[\s\u3000・･‐‑–—―_-]+'), '');
+  }
+
+  static bool _hasUsefulMatch(
+    Iterable<Book> books, String keyword, List<String>? searchFields,
+  ) {
+    final query = _matchKey(keyword);
+    if (query.isEmpty) return false;
+    final fields = (searchFields ?? const <String>[])
+        .where((field) => const {'title', 'author', 'publisherName'}.contains(field))
+        .toList(growable: false);
+    final preferred = fields.isEmpty ? null : fields.first;
+    for (final book in books) {
+      final values = <String, String>{
+        'title': _matchKey(book.title),
+        'author': _matchKey(book.author),
+        'publisherName': _matchKey(book.publisher),
+      };
+      if (values.values.any((value) => value == query)) return true;
+      if (preferred == null) {
+        if (values.values.any((value) => value.contains(query))) return true;
+      } else if (values[preferred]!.contains(query)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // A 429 is a *shared application-ID quota* event, not an invitation to
@@ -142,6 +207,160 @@ class RakutenApi {
       );
       rethrow;
     }
+  }
+
+  /// Canonical ISBN for exact jacket matching, including ISBN-10 conversion.
+  static String? searchCoverIsbn(String value) {
+    final digits = value.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+    if (RegExp(r'^\d{9}[\dX]$').hasMatch(digits)) {
+      var check = 0;
+      for (var i = 0; i < 10; i++) {
+        check += (digits[i] == 'X' ? 10 : int.parse(digits[i])) * (10 - i);
+      }
+      if (check % 11 != 0) return null;
+      final body = '978' + digits.substring(0, 9);
+      var sum = 0;
+      for (var i = 0; i < body.length; i++) {
+        sum += int.parse(body[i]) * (i.isEven ? 1 : 3);
+      }
+      return body + ((10 - sum % 10) % 10).toString();
+    }
+    if (!RegExp(r'^97[89]\d{10}$').hasMatch(digits)) return null;
+    var sum = 0;
+    for (var i = 0; i < digits.length; i++) {
+      sum += int.parse(digits[i]) * (i.isEven ? 1 : 3);
+    }
+    return sum % 10 == 0 ? digits : null;
+  }
+
+  static Uri? searchCoverProductUri(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.scheme != 'https' ||
+        uri.host != 'books.rakuten.co.jp' || uri.userInfo.isNotEmpty ||
+        uri.hasPort || !RegExp(r'^/rb/\d+/?$').hasMatch(uri.path)) {
+      return null;
+    }
+    return uri;
+  }
+
+  /// Copy only the exact edition's jacket and corresponding product link.
+  static Book? attachSearchCover(Book ndl, Book rakuten) {
+    final isbn = searchCoverIsbn(ndl.isbn);
+    final cover = Uri.tryParse(rakuten.coverUrl);
+    final product = searchCoverProductUri(rakuten.coverAttributionUrl);
+    if (isbn == null || isbn != searchCoverIsbn(rakuten.isbn) ||
+        rakuten.coverSource != 'rakuten' || cover == null ||
+        cover.scheme != 'https' || cover.userInfo.isNotEmpty || cover.hasPort ||
+        !const {'thumbnail.image.rakuten.co.jp', 'image.rakuten.co.jp'}
+            .contains(cover.host) || product == null) {
+      return null;
+    }
+    return ndl.copyWith(
+      coverUrl: rakuten.coverUrl,
+      coverSource: 'rakuten',
+      coverAttributionUrl: product.toString(),
+    );
+  }
+
+  /// Supplement only the exact ISBN with optional Rakuten information.
+  /// Neither a missing jacket nor an absent rating invalidates a description.
+  static Book? attachSearchSupplement(Book ndl, Book rakuten) {
+    final isbn = searchCoverIsbn(ndl.isbn);
+    final product = searchCoverProductUri(rakuten.coverAttributionUrl);
+    if (isbn == null || isbn != searchCoverIsbn(rakuten.isbn) ||
+        rakuten.catalogSource != 'rakuten' || product == null) return null;
+    final withCover = attachSearchCover(ndl, rakuten);
+    final description = rakuten.description.trim();
+    if (withCover == null && description.isEmpty && !rakuten.hasReviewRating) {
+      return null;
+    }
+    return (withCover ?? ndl).copyWith(
+      rakutenSupplementUrl: product.toString(),
+      description: description.isNotEmpty ? rakuten.description : ndl.description,
+      descriptionFromRakuten: description.isNotEmpty || ndl.descriptionFromRakuten,
+      ratingAvg: rakuten.hasReviewRating ? rakuten.ratingAvg : 0.0,
+      reviewCount: rakuten.hasReviewRating ? rakuten.reviewCount : 0,
+    );
+  }
+
+  // These historical cover-cache entry points now hold the same ISBN response
+  // including caption and review aggregates. No second provider request.
+  static final _searchCovers = <String, ({Book book, DateTime expiresAt})>{};
+  static final _searchCoverInFlight = <String, Future<Book?>>{};
+
+  /// Read only fresh, verified Rakuten supplemental data. The original
+  /// bibliographic record remains NDL-owned.
+  static Book? cachedSearchCoverByIsbn(String value) {
+    final isbn = searchCoverIsbn(value);
+    if (isbn == null) return null;
+    final cached = _searchCovers[isbn];
+    if (cached != null && cached.expiresAt.isAfter(DateTime.now().toUtc())) {
+      return cached.book;
+    }
+    _searchCovers.remove(isbn);
+    return null;
+  }
+
+  /// Reuse supplemental data already returned by Rakuten (e.g. Home cards).
+  /// Use the original fetch time; reading a cache never extends its lifetime.
+  static void rememberSearchCover(Book book) {
+    final isbn = searchCoverIsbn(book.isbn);
+    final fetched = book.catalogFetchedAt;
+    if (isbn == null || fetched == null || book.catalogSource != 'rakuten' ||
+        attachSearchSupplement(book, book) == null) return;
+    final expires = fetched.add(const Duration(minutes: 5));
+    if (!expires.isAfter(DateTime.now().toUtc())) return;
+    final previous = _searchCovers[isbn];
+    if (previous != null && previous.expiresAt.isAfter(expires)) return;
+    if (_searchCovers.length >= 120 && !_searchCovers.containsKey(isbn)) {
+      _searchCovers.remove(_searchCovers.keys.first);
+    }
+    _searchCovers[isbn] = (book: book, expiresAt: expires);
+  }
+
+  static Future<Book?> fetchSearchCoverByIsbn(String value) async {
+    final isbn = searchCoverIsbn(value);
+    if (isbn == null) return null;
+    final cached = cachedSearchCoverByIsbn(isbn);
+    if (cached != null) return cached;
+    if (!_canRequestRakuten()) return null;
+    final pending = _searchCoverInFlight[isbn];
+    if (pending != null) return pending;
+    final work = _requestSearchCover(isbn);
+    _searchCoverInFlight[isbn] = work;
+    try {
+      final found = await work;
+      if (found != null) rememberSearchCover(found);
+      return found;
+    } finally {
+      _searchCoverInFlight.remove(isbn);
+    }
+  }
+
+  static Future<Book?> _requestSearchCover(String isbn) async {
+    // One request per displayed ISBN for jacket, caption and ratings.
+    // Missing individual fields are acceptable; no keyword search.
+    final endpoint = isbn.startsWith('9784') ? 'book' : 'foreign';
+    try {
+      final response = await _requestRakuten(endpoint, {
+        'isbn': isbn, 'hits': '1', 'outOfStockFlag': '1',
+      }).timeout(const Duration(seconds: 15));
+      if (response == null || response.statusCode != 200) return null;
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      for (final entry in data['Items'] as List? ?? []) {
+        final item = entry['Item'];
+        if (item is! Map<String, dynamic>) continue;
+        if (searchCoverIsbn(item['isbn']?.toString() ?? '') != isbn) continue;
+        final product = searchCoverProductUri(item['itemUrl']?.toString() ?? '');
+        if (product == null) continue;
+        final book = _bookFromRakutenData(item, fallbackId: isbn, genre: '')
+            .copyWith(coverAttributionUrl: product.toString());
+        if (attachSearchSupplement(book, book) != null) return book;
+      }
+    } catch (_) {
+      // Supplement failure is not a search failure.
+    }
+    return null;
   }
 
   static Future<Book?> fetchBookById(String bookId) async {
@@ -202,6 +421,7 @@ class RakutenApi {
     int page = 1,
     int count = 10,
     bool keywordSearch = false,
+    bool foreignKeywordSearch = false,
     String? sort,
     String? searchField,
     bool throwOnSearchFailure = false,
@@ -226,7 +446,8 @@ class RakutenApi {
       final field = allowedFields.contains(searchField)
           ? searchField!
           : 'title';
-      queryParameters['booksGenreId'] = '001';
+      if (foreignKeywordSearch) endpoint = 'foreign';
+      queryParameters['booksGenreId'] = foreignKeywordSearch ? '005' : '001';
       queryParameters[field] = selectedGenre.trim();
       queryParameters['sort'] = sort ?? 'reviewCount';
       queryParameters['outOfStockFlag'] = '1';
@@ -328,7 +549,7 @@ class RakutenApi {
         ? rawItemPrice.toInt()
         : int.tryParse(rawItemPrice?.toString() ?? '') ?? 0;
 
-    return Book(
+    final book = Book(
       id: isbn.isNotEmpty ? isbn : (itemUrl.isNotEmpty ? itemUrl : fallbackId),
       title: title,
       author: author,
@@ -347,6 +568,13 @@ class RakutenApi {
       catalogSource: 'rakuten',
       catalogFetchedAt: DateTime.now().toUtc(),
     );
+    // No extra requests: the existing response already includes the exact
+    // product URL. Do not change the home card's metadata or cover policy.
+    final product = searchCoverProductUri(itemUrl);
+    if (product != null) {
+      rememberSearchCover(book.copyWith(coverAttributionUrl: product.toString()));
+    }
+    return book;
   }
 
   /// Resolve saved books by exact ISBN, never by an approximate title match.
@@ -439,19 +667,23 @@ class RakutenApi {
       int count,
     )?
     totalSearch,
+    Future<List<Book>> Function(
+      String field, String term, int page, int count, bool foreign,
+    )? specificFieldSearch,
   }) async {
-    // Unit-test injection retains the legacy field-specific behaviour. Real
-    // traffic uses BooksTotal first so a single request can match title,
-    // author and publisher without exhausting the shared Rakuten quota.
-    if (fieldSearch == null) {
+    // Field-only injection retains the existing isolated field tests.
+    // Real traffic starts with BooksTotal, but a weak or empty broad result
+    // must not suppress the title/author-specific search.
+    final legacyFieldOnly = fieldSearch != null && totalSearch == null;
+    final merged = <String, Book>{};
+    var succeeded = false;
+    var potentiallyMore = false;
+    Object? failure;
+    if (!legacyFieldOnly) {
       final broadTerms = buildBroadSearchKeywordVariants(keyword);
       if (broadTerms.isEmpty) {
         return const RakutenKeywordSearchBatch(books: [], hasMore: false);
       }
-      final merged = <String, Book>{};
-      var succeeded = false;
-      var potentiallyMore = false;
-      Object? failure;
       for (final term in broadTerms) {
         try {
           final batch = totalSearch != null
@@ -471,7 +703,8 @@ class RakutenApi {
           break;
         }
       }
-      if (merged.isNotEmpty || failure != null) {
+      if (failure != null ||
+          _hasUsefulMatch(merged.values, keyword, searchFields)) {
         if (!succeeded && failure != null) throw failure;
         return RakutenKeywordSearchBatch(
           books: merged.values.toList(growable: false),
@@ -479,8 +712,9 @@ class RakutenApi {
           temporarilyUnavailable: failure != null,
         );
       }
-      // A legitimate zero-hit result falls through to the narrow legacy
-      // fields. This preserves compatibility with unusual catalogue records.
+      // Preserve broad candidates, but supplement weak results with
+      // bounded, more precise queries. Do not mistake a nonempty page for a
+      // successful title or author match.
     }
 
     const allowedFields = {'title', 'author', 'publisherName'};
@@ -496,20 +730,22 @@ class RakutenApi {
       return const RakutenKeywordSearchBatch(books: [], hasMore: false);
     }
 
-    final merged = <String, Book>{};
     var requests = 0;
-    var succeeded = false;
-    var potentiallyMore = false;
-    Object? failure;
+    final foreignFirst = !legacyFieldOnly &&
+        RegExp(r'[a-zA-Z]').hasMatch(keyword) &&
+        !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(keyword);
 
-    Future<bool> queryField(String field, String term) async {
+    Future<bool> queryField(String field, String term, {bool foreign = false}) async {
       if (requests >= 5) return false;
       requests++;
       try {
-        final books = fieldSearch != null
+        final books = specificFieldSearch != null
+            ? await specificFieldSearch(field, term, page, count, foreign)
+            : fieldSearch != null
             ? await fieldSearch(field, term, page, count)
             : await searchBySelectedGenre(
                 selectedGenre: term,
+                foreignKeywordSearch: foreign,
                 page: page,
                 count: count,
                 keywordSearch: true,
@@ -531,21 +767,34 @@ class RakutenApi {
       }
     }
 
-    for (final field in fields) {
-      if (requests >= 5) break;
-      if (!await queryField(field, variants.first)) {
-        // A quota failure implies further requests from this browser are
-        // likely suppressed. Keep any successful field results.
-        break;
-      }
+    final attempts = <({String field, bool foreign})>[
+      if (foreignFirst)
+        for (final field in fields.take(2)) (field: field, foreign: true),
+      for (final field in fields) (field: field, foreign: false),
+    ];
+    // Reserve one slot for a spelling variant when available. The legacy
+    // injected path keeps its original five-call ceiling and field order.
+    final primaryBudget = !legacyFieldOnly && variants.length > 1 ? 4 : 5;
+    for (final attempt in attempts) {
+      if (requests >= primaryBudget) break;
+      if (!await queryField(
+        attempt.field, variants.first, foreign: attempt.foreign,
+      )) break;
+      if (!legacyFieldOnly && requests >= 2 && merged.length >= count &&
+          _hasUsefulMatch(merged.values, keyword, searchFields)) break;
     }
 
-    // Try at most two spelling variants only when insufficient candidates.
-    // Do not issue the full 3 fields x N variants Cartesian product.
-    if (failure == null && merged.length < count && variants.length > 1) {
+    // Try a compact/alternate spelling if still short or still weak.
+    if (failure == null && variants.length > 1 &&
+        (merged.length < count ||
+            (!legacyFieldOnly &&
+                !_hasUsefulMatch(merged.values, keyword, searchFields)))) {
       for (final alternate in variants.skip(1)) {
-        if (requests >= 5 || merged.length >= count) break;
-        if (!await queryField(fields.first, alternate)) break;
+        if (requests >= 5) break;
+        if (legacyFieldOnly && merged.length >= count) break;
+        if (!await queryField(fields.first, alternate, foreign: foreignFirst)) break;
+        if (!legacyFieldOnly && merged.length >= count &&
+            _hasUsefulMatch(merged.values, keyword, searchFields)) break;
       }
     }
 
@@ -554,6 +803,35 @@ class RakutenApi {
       books: merged.values.toList(growable: false),
       hasMore: (potentiallyMore || failure != null) && page < 100,
       temporarilyUnavailable: failure != null,
+    );
+  }
+
+  /// One upstream request, so the interactive search can publish candidates
+  /// before starting another field or page. The provider permits at most 30.
+  static Future<RakutenKeywordSearchBatch> searchCatalogWindow({
+    required String endpoint,
+    required String keyword,
+    String? field,
+    required int page,
+    int count = 30,
+  }) async {
+    if (endpoint == 'total') {
+      return _searchTotalKeywordPage(
+        keyword: keyword, page: page, count: count,
+      );
+    }
+    final books = await searchBySelectedGenre(
+      selectedGenre: keyword,
+      foreignKeywordSearch: endpoint == 'foreign',
+      keywordSearch: true,
+      searchField: field,
+      page: page,
+      count: count,
+      sort: 'standard',
+      throwOnSearchFailure: true,
+    );
+    return RakutenKeywordSearchBatch(
+      books: books, hasMore: page < 100 && books.length >= count,
     );
   }
 
