@@ -95,6 +95,14 @@ test("staging smoke uses Vercel env auth with the full preview URL", () => {
 });
 
 
+test("Vercel Git deployments are disabled on all branches while shared API CI remains enabled", () => {
+  const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../vercel.json"), "utf8"));
+  const ci = fs.readFileSync(path.resolve(__dirname, "../../.github/workflows/ci.yaml"), "utf8");
+  assert.equal(config.git.deploymentEnabled, false);
+  assert.match(ci, /name: Test shared APIs \(Cloudflare and Vercel\)\s*\n\s*run: npm run test:api/);
+  assert.doesNotMatch(ci, /vercel (?:build|deploy|pull)\b/);
+});
+
 test("Vercel production workflow is manual fallback only after Cloudflare migration", () => {
   const workflow = fs.readFileSync(path.resolve(__dirname, "../../.github/workflows/deploy.yaml"), "utf8");
   assert.match(workflow, /workflow_dispatch:/);
@@ -104,6 +112,11 @@ test("Vercel production workflow is manual fallback only after Cloudflare migrat
   assert.match(workflow, /SMOKE_BASE_URL: \$\{\{ steps\.deploy_fallback\.outputs\.url \}\}/);
   assert.doesNotMatch(workflow, /--token=/);
   assert.match(workflow, /vercel deploy --prebuilt --prod/);
+  assert.match(workflow, /verify_api:/);
+  assert.match(workflow, /needs: verify_api/);
+  assert.match(workflow, /run: npm run test:api/);
+  assert.match(workflow, /vercel build --prod/);
+  assert.match(workflow, /node scripts\/production-smoke\.mjs/);
 });
 
 test("Cloudflare is the default staging deploy while Vercel remains a manual fallback", () => {

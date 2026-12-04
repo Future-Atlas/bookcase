@@ -36,7 +36,9 @@ Route<void>? publicPostRoute(RouteSettings settings) {
   if (segments.isEmpty || segments.first != 'posts') return null;
   final Widget screen;
   if (segments.length == 1) {
-    screen = const PublicPostsScreen();
+    screen = PublicPostsScreen(
+      returnToHome: settings.arguments == 'from-home',
+    );
   } else if (segments.length == 2 &&
       RegExp(
         r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
@@ -54,7 +56,9 @@ Route<void>? publicPostRoute(RouteSettings settings) {
 }
 
 class PublicPostsScreen extends StatelessWidget {
-  const PublicPostsScreen({super.key});
+  const PublicPostsScreen({super.key, this.returnToHome = false});
+
+  final bool returnToHome;
 
   @override
   Widget build(BuildContext context) {
@@ -66,8 +70,15 @@ class PublicPostsScreen extends StatelessWidget {
         accentColor: accentColor,
         selectedIndex: 0,
         onTimeline: () {},
-        onHome: () => Navigator.of(context)
-            .pushNamedAndRemoveUntil('/', (route) => false),
+        onHome: () {
+          final navigator = Navigator.of(context);
+          // Returning from Home should reveal its existing scroll/search state.
+          if (returnToHome && navigator.canPop()) {
+            navigator.pop();
+          } else {
+            navigator.pushNamedAndRemoveUntil('/', (route) => false);
+          }
+        },
         onMyPage: () => Navigator.of(context)
             .pushNamedAndRemoveUntil('/mypage', (route) => false),
       ),
