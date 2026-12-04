@@ -51,12 +51,16 @@ class RecordingClient extends http.BaseClient {
 
 void main() {
   testWidgets('rapid edits wait two seconds after the last edit and query only the final text', (tester) async {
+    // Establish the initial frame before measuring the fake clock.
+    await tester.pumpWidget(const SizedBox.shrink());
     final calls = <String>[];
+    final requestedCounts = <int>[];
     final controller = BookListController(repository: BookRepository(
       rakutenBookEnricher: (books) async => books,
       fieldFetcher: (field, term, provider, start, count) {
-        expect(count, 50);
+        // Record rather than assert inside the repository's caught fetch.
         calls.add(term);
+        requestedCounts.add(count);
         return Future.value(books('NDL result'));
       },
     ));
@@ -68,11 +72,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1500));
       expect(calls, isEmpty);
       controller.searchController.text = '鬼滅の刃';
+      expect(controller.searchQuery, '鬼滅の刃');
+      expect(controller.isSearching, isTrue);
       await tester.pump(const Duration(milliseconds: 1999));
       expect(calls, isEmpty);
       await tester.pump(const Duration(milliseconds: 1));
       await tester.pump();
       expect(calls, ['鬼滅の刃']);
+      expect(requestedCounts, [50]);
       expect(controller.searchResults.length, 10);
       expect(controller.searchResults.first.title, 'NDL result 0');
       expect(controller.isSearching, isFalse);
