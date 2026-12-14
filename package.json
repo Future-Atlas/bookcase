@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "supabase": "3.4.0",
-    "wrangler": "4.168.0"
+    "wrangler": "4.173.1"
   },
   "dependencies": {
     "@vercel/speed-insights": "^2.1.1"
