@@ -35,7 +35,7 @@ dependencies:
 
   cupertino_icons: ^2.0.0
   supabase_flutter: ^2.18.3
-  provider: ^6.1.2
+  provider: ^6.1.6
   flutter_dotenv: ^6.0.2
   google_fonts: ^9.0.0
   xml: ^7.1.0
