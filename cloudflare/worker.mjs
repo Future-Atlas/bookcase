@@ -1,5 +1,6 @@
 import adEntitlement from "../api/ad-entitlement.js";
 import { guardRequest } from "./request-guard.mjs";
+import { serveSessionNetworkGuard } from "./session-network-guard.mjs";
 import ndl from "../api/ndl.js";
 import homeCatalog from "../api/home-catalog.js";
 import openbd from "../api/openbd.js";
@@ -268,6 +269,9 @@ async function routeRequest(request, env, context) {
 
   if (path === "/sitemap.xml" || path === "/api/sitemap") {
     return invoke(sitemap, request);
+  }
+  if (path === "/api/session-guard" || path.startsWith("/api/session-protected/")) {
+    return serveSessionNetworkGuard(request, env);
   }
   if (path === "/api/ndl") return serveNdl(request, context);
   if (path === "/api/home-catalog") {

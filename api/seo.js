@@ -2,7 +2,6 @@
 // Policy: NDL open-licensed bibliographic data; no Rakuten Web Service calls.
 
 const { requestRakuten } = require("./_rakuten_request");
-const { isSubstantivePublicReview } = require("./_home_ad_eligibility");
 const {
   isIndexableProfileSummary,
   isIndexableReview,
@@ -1484,63 +1483,6 @@ module.exports = async (req, res) => {
       err instanceof Error ? err.message.slice(0, 80) : "unknown";
   }
 
-  let recentPosts = [];
-  try {
-    const rawPosts =
-      (await supabaseGet(
-        "posts?select=id,profile_id,book_id,rating,comment,created_at,is_spoiler,profiles(username)&order=created_at.desc&limit=100",
-      )) || [];
-
-    const substantivePosts = rawPosts
-      .filter(isSubstantivePublicReview)
-      .slice(0, 8);
-
-    if (substantivePosts.length > 0) {
-      const isbnCache = new Map();
-      recentPosts = await Promise.all(
-        substantivePosts.map(async (p) => {
-          const rawBookId = p.book_id || "書籍ID未設定";
-          let resolved = isbnCache.get(rawBookId);
-          if (resolved === undefined) {
-            resolved = await resolveBookByIsbn(rawBookId, diagnostics, rakutenRequest);
-            isbnCache.set(rawBookId, resolved || null);
-          }
-
-          if (resolved && containsAdultTerms([resolved.title, resolved.author, resolved.description])) return null;
-          return {
-            id: p.id,
-            username: p.profiles?.username || "匿名ユーザー",
-            book_title: resolved?.title || rawBookId,
-            rating: p.rating,
-            comment: p.comment,
-            date: p.created_at
-              ? new Date(p.created_at).toLocaleDateString("ja-JP")
-              : "",
-          };
-        }),
-      );
-    }
-  } catch (err) {
-    diagnostics.supabaseIndexError =
-      err instanceof Error ? err.message.slice(0, 80) : "unknown";
-  }
-
-  const timelineHtml = recentPosts
-    .filter(Boolean)
-    .map(
-      (p) => `
-    <article class="post-card">
-      <div class="post-header">
-        <strong>${escapeHtml(p.username)} さん のレビュー - 『${escapeHtml(p.book_title)}』</strong>
-        <span class="post-rating">★ ${p.rating}/5</span>
-      </div>
-      <p class="post-comment">"${escapeHtml(p.comment)}"</p>
-      <small style="color:#888;">投稿日: ${escapeHtml(p.date)}</small>
-      <p><a href="${SITE_URL}/posts/${encodeURIComponent(String(p.id || ""))}">レビュー詳細を読む</a></p>
-    </article>
-  `,
-    )
-    .join("");
   const faqHtml = `
             <h2>よくある質問</h2>
             <div class="post-card">
@@ -1599,9 +1541,8 @@ module.exports = async (req, res) => {
         ${renderFeaturedBookList(featuredForHome)}
       </section>` : ""}
       <section>
-        <h2>Sharemariumで公開された最新レビュー</h2>
-        <p>実際にSharemariumの利用者が投稿した読書レビューです。書籍カタログの転載ではなく、読書体験にもとづく感想を掲載しています。</p>
-        <div>${timelineHtml.length > 0 ? timelineHtml : "<p>現在、検索公開基準を満たすレビューを準備中です。</p>"}</div>
+        <h2>読書レビュー・タイムライン</h2>
+        <p>Sharemariumの利用者による読書体験にもとづく感想は、専用のタイムラインページで閲覧できます。</p>
         <p><a href="${SITE_URL}/posts">公開レビュー一覧を見る</a></p>
       </section>
 

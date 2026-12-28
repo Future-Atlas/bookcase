@@ -170,6 +170,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _openNotification(SocialNotification notification) async {
+    if (notification.type == SocialNotificationType.sessionSecurity) return;
     if ((notification.type == SocialNotificationType.reply ||
             notification.type == SocialNotificationType.reaction ||
             notification.type == SocialNotificationType.wantToRead ||
@@ -217,6 +218,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         : '${notification.actorUsername}（@${notification.actorUserId}）さん';
     final bookTitle = notification.bookTitle ?? '書籍';
     switch (notification.type) {
+      case SocialNotificationType.sessionSecurity:
+        return '接続元の変更を検知し、該当のログインを終了しました。心当たりがなければパスワードと二段階認証をご確認ください。';
       case SocialNotificationType.reaction:
         return '$actorがあなたの『$bookTitle』の投稿にリアクションしました';
       case SocialNotificationType.wantToRead:

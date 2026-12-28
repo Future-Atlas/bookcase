@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { authorizeGuardedOperation } from '../_shared/session-operation-guard.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -34,6 +35,8 @@ Deno.serve(async (request) => {
   const { data: callerData, error: callerError } = await admin.auth.getUser(token)
   const caller = callerData.user
   if (callerError || !caller) return response({ error: 'Unauthorized' }, 401)
+  const guardStatus = await authorizeGuardedOperation(admin, token, caller.id, request, 'admin-delete-account')
+  if (guardStatus !== null) return response({ error: 'session_verification_required' }, guardStatus)
   if (caller.id === targetProfileId) {
     return response({ error: 'Administrators cannot delete themselves' }, 400)
   }

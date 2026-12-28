@@ -10,7 +10,11 @@ test('read and edit composer open a standalone keyboard-safe route', () => {
   assert.match(src, /MaterialPageRoute<bool>/);
   assert.match(src, /resizeToAvoidBottomInset: true/);
   assert.match(src, /SingleChildScrollView\(/);
-  assert.match(src, /scrollPadding: const EdgeInsets\.only\(bottom: 120\)/);
+  assert.match(src, /scrollPadding: const EdgeInsets\.all\(24\)/);
+  assert.match(src, /keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior\.manual/);
+  assert.match(src, /minLines: 8,\s*maxLines: null/);
+  assert.match(src, /MaxLengthEnforcement\.truncateAfterCompositionEnds/);
+  assert.match(src, /actions: \[[\s\S]*?ElevatedButton\(/);
   assert.match(src, /maxLength: _postCommentMaxLength/);
   assert.doesNotMatch(src, /AlertDialog\(/);
 });

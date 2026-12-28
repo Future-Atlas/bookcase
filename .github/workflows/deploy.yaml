@@ -19,7 +19,20 @@ concurrency:
 
 
 jobs:
+  verify_api:
+    # Run shared API tests without Vercel credentials before the manual fallback.
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'ROLLBACK' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Install API dependencies
+        run: npm ci
+      - name: Test shared APIs (Cloudflare and Vercel)
+        run: npm run test:api
+
   deploy:
+    needs: verify_api
     if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'ROLLBACK' }}
     runs-on: ubuntu-latest
     environment:

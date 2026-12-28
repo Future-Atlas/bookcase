@@ -40,6 +40,7 @@ enum _HeaderMenuAction { home, myPage, timeline, usageGuide, settings, help, mod
 
 final supabaseService = SupabaseService();
 final themeService = ThemeService();
+final _sessionNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   // Keep Flutter web routes on normal paths (/login, /posts/{id}) instead of /#/.
@@ -76,10 +77,55 @@ class MyApp extends StatelessWidget {
 
     return MaterialApp(
       title: 'Sharemarium',
+      navigatorKey: _sessionNavigatorKey,
       initialRoute: initialPublicRoute(Uri.base),
       debugShowCheckedModeBanner: false,
-      builder: (context, child) => BottomAdViewportInset(
-        child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => Consumer<SupabaseService>(
+        builder: (context, service, _) {
+          final notice = service.sessionSecurityNotice;
+          return Stack(
+            children: [
+              BottomAdViewportInset(child: child ?? const SizedBox.shrink()),
+              if (notice != null)
+                Positioned.fill(
+                  child: Material(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: SafeArea(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 440),
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.security, size: 40),
+                                const SizedBox(height: 16),
+                                Text(notice, textAlign: TextAlign.center),
+                                const SizedBox(height: 20),
+                                FilledButton(
+                                  onPressed: () async {
+                                    if (service.isAuthenticated) await service.signOut();
+                                    if (service.isAuthenticated) return;
+                                    final navigator = _sessionNavigatorKey.currentState;
+                                    if (navigator == null) return;
+                                    service.dismissSessionSecurityNotice();
+                                    navigator.pushNamedAndRemoveUntil('/', (_) => false);
+                                    navigator.pushNamed('/login');
+                                  },
+                                  child: const Text('再ログイン'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
       scrollBehavior: const MaterialScrollBehavior().copyWith(
         dragDevices: {
@@ -560,6 +606,11 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(supabaseService.refreshSessionGuard());
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -645,7 +696,10 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         await _goToProfile();
         break;
       case _HeaderMenuAction.timeline:
-        await Navigator.of(context).pushNamed('/posts');
+        await Navigator.of(context).pushNamed(
+          '/posts',
+          arguments: _currentScreenIndex == 0 ? 'from-home' : null,
+        );
         break;
       case _HeaderMenuAction.usageGuide:
         _setCurrentScreenIndex(13);
@@ -760,7 +814,10 @@ class _MainNavigationShellState extends State<MainNavigationShell>
                   selectedIndex: _currentScreenIndex == 0
                       ? 1
                       : _currentScreenIndex == 1 ? 2 : -1,
-                  onTimeline: () => Navigator.of(context).pushNamed('/posts'),
+                  onTimeline: () => Navigator.of(context).pushNamed(
+                    '/posts',
+                    arguments: _currentScreenIndex == 0 ? 'from-home' : null,
+                  ),
                   onHome: _goToBookList,
                   onMyPage: () => unawaited(_goToProfile()),
                 )

@@ -59,6 +59,7 @@ enum SocialNotificationType {
   newPost,
   readingSession,
   readingReaction,
+  sessionSecurity,
 }
 
 class SocialNotification {

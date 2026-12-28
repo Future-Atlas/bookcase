@@ -32,6 +32,10 @@ class _ProfileOnboardingGateState extends State<ProfileOnboardingGate> {
   Future<_OnboardingRequirement>? _future;
 
   Future<_OnboardingRequirement> _check(SupabaseService service) async {
+    // Existing MFA factors must be verified before privileged onboarding writes.
+    if (await service.hasVerifiedTotpFactor() && await service.requiresTotpChallenge()) {
+      return _OnboardingRequirement.totpChallenge;
+    }
     final hasProfile = await service.hasCompletedRegistration(
       forceRefresh: true,
     );

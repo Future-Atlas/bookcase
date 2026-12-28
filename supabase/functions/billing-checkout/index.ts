@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { authorizeGuardedOperation } from '../_shared/session-operation-guard.ts'
 import {
   billingSalesEnabled,
   formBody,
@@ -71,6 +72,8 @@ Deno.serve(async (request) => {
   const { data: userData, error: userError } = await admin.auth.getUser(token)
   const user = userData.user
   if (userError || !user) return json({ error: 'Unauthorized' }, 401)
+  const guardStatus = await authorizeGuardedOperation(admin, token, user.id, request, 'billing-checkout')
+  if (guardStatus !== null) return json({ error: 'session_verification_required' }, guardStatus)
 
   const { data: contextRows, error: contextError } = await admin.rpc(
     'billing_provider_context',

@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { authorizeGuardedOperation } from '../_shared/session-operation-guard.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -55,6 +56,8 @@ Deno.serve(async (request) => {
   }
 
   const profileId = userData.user.id
+  const guardStatus = await authorizeGuardedOperation(admin, token, profileId, request, 'delete-account')
+  if (guardStatus !== null) return Response.json({ error: 'session_verification_required' }, {status: guardStatus, headers: corsHeaders})
   const { data: billingRows, error: billingError } = await admin.rpc(
     'billing_provider_context',
     { target_profile: profileId, target_provider: 'stripe' },

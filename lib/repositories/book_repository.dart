@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
@@ -85,6 +86,7 @@ class BookRepository {
     this.rakutenKeywordPageFetcher,
     this.rakutenBookEnricher,
     this.progressiveRakutenFetcher,
+    this.searchCoverFetcher,
     bool? stagingRakuten,
   }) : _stagingRakuten = stagingRakuten ??
          const bool.fromEnvironment(
@@ -103,6 +105,7 @@ class BookRepository {
   final RakutenKeywordPageFetcher? rakutenKeywordPageFetcher;
   final RakutenBookEnricher? rakutenBookEnricher;
   final ProgressiveRakutenFetcher? progressiveRakutenFetcher;
+  final Future<Book?> Function(String isbn)? searchCoverFetcher;
   final bool _stagingRakuten;
   final Map<String, _RakutenStagingCursor> _rakutenStagingCursors = {};
   _RakutenKeywordCursor? _rakutenKeywordCursor;
@@ -958,6 +961,9 @@ class BookRepository {
 /// A search owns its own provider cursors and spare candidates. Changing
 /// input discards the session rather than allowing old requests to mutate it.
 class BookSearchSession {
+  static const _candidateWindow = 50;
+  static const _maxSourceResults = 500;
+
   BookSearchSession._(this._repository, this.query, this.target) {
     if (query.isEmpty ||
         BookRepository._normalizeForSearch(query).isEmpty ||
@@ -965,58 +971,20 @@ class BookSearchSession {
             ContentSafetyService.isAdultSearchQuery(query))) return;
 
     final selected = target.field;
-    // No inferred author/title/publisher priorities or quotas. All-mode
-    // uses the broad endpoint and a fixed enumeration of field fallbacks.
     final fields = selected == null ? BookSearchField.values : [selected];
+    // Keep the original search first. Alternate spellings and shortened
+    // terms are only fetched when the existing candidates cannot fill a page.
     final kanaTerms = RakutenApi.buildKanaSearchKeywordVariants(query);
     final variants = <String>{
+      ...kanaTerms,
       for (final term in kanaTerms)
         ...RakutenApi.buildSearchKeywordVariants(term),
     };
-    final foreignFirst = RegExp(r'[a-zA-Z]').hasMatch(query) &&
-        !RegExp(r'[ぁ-んァ-ヶ一-龥]').hasMatch(query);
-    final endpoints = foreignFirst ? ['foreign', 'book'] : ['book', 'foreign'];
-    if (_repository._stagingRakuten) {
-      if (selected == null) {
-        for (final term in RakutenApi.buildBroadSearchKeywordVariants(query)) {
-          _sources.add(_ProgressiveSource('total', term));
-        }
-      }
-      // Try the alternate kana spelling promptly on the same endpoint.
-      // If the first response already fills the display quota, loadNext
-      // stops before sending this extra request.
-      for (final endpoint in endpoints) {
-        for (final term in kanaTerms) {
-          for (final field in fields) {
-            _sources.add(_ProgressiveSource(endpoint, term, field: field));
-          }
-        }
-      }
-    }
-    // Try NDL without switching the selected field, even when the
-    // preferred catalogue returns no matches.
-    for (final term in kanaTerms) {
+    // One OR query covers both completed holdings (including national
+    // and foreign books) and in-process records. No overlapping providers.
+    for (final term in variants) {
       for (final field in fields) {
-        _sources.add(_ProgressiveSource('ndl', term, field: field,
-            provider: NdlApi.national));
-      }
-    }
-    if (_repository._stagingRakuten) {
-      for (final term in variants.where((term) => !kanaTerms.contains(term))) {
-        for (final endpoint in endpoints) {
-          for (final field in fields) {
-            _sources.add(_ProgressiveSource(endpoint, term, field: field));
-          }
-        }
-      }
-    }
-    for (final provider in [NdlApi.national, NdlApi.inProcess]) {
-      for (final term in variants) {
-        if (provider == NdlApi.national && kanaTerms.contains(term)) continue;
-        for (final field in fields) {
-          _sources.add(_ProgressiveSource('ndl', term, field: field,
-              provider: provider));
-        }
+        _sources.add(_ProgressiveSource(field, term, NdlApi.interactiveCatalog));
       }
     }
   }
@@ -1027,148 +995,170 @@ class BookSearchSession {
   final Queue<_ProgressiveSource> _sources = Queue<_ProgressiveSource>();
   final Queue<Book> _pending = Queue<Book>();
   final Set<String> _seen = <String>{};
+  final Queue<({Book book, bool Function() cancelled,
+      void Function(Book) publish})> _covers = Queue();
+  bool _coverLoading = false;
   int _remaining = 0;
   bool _loading = false;
+  final _abort = Completer<void>();
 
-  bool get hasMore => _pending.isNotEmpty || _sources.isNotEmpty;
-
-  /// Avoid spending a display slot on a book already shown from loaded cards.
-  void excludeAlreadyShown(Iterable<Book> books) {
-    _seen.addAll(books.map(_key));
+  /// Permanently abandon this query, including its pending pages and covers.
+  /// An already-started NDL HTTP request receives the abort signal as well.
+  void cancel() {
+    if (_abort.isCompleted) return;
+    _abort.complete();
+    _pending.clear();
+    _sources.clear();
+    _covers.clear();
   }
 
-  static String _key(Book book) {
-    final isbn = book.isbn.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
-    // ISBN-10 and ISBN-13 editions may be returned by different providers.
-    if (RegExp(r'^\d{9}[\dX]$').hasMatch(isbn)) {
-      final body = '978${isbn.substring(0, 9)}';
-      var sum = 0;
-      for (var i = 0; i < body.length; i++) {
-        sum += int.parse(body[i]) * (i.isEven ? 1 : 3);
-      }
-      return '$body${(10 - sum % 10) % 10}';
+  bool get hasMore => !_abort.isCompleted &&
+      (_pending.isNotEmpty || _sources.isNotEmpty);
+
+  static String _key(Book book) =>
+      RakutenApi.searchCoverIsbn(book.isbn) ??
+      (book.isbn.isEmpty ? book.id : book.isbn.replaceAll('-', ''));
+
+  /// Retain openBD safety enrichment, without substituting its bibliography
+  /// or jacket for the NDL record.
+  Future<List<Book>> _safeNdlBooks(List<Book> group) async {
+    final enriched = await _repository._enrichRakutenBooks(group);
+    final safe = {
+      for (final book in _repository._filterForViewer(enriched)) book.id: book,
+    };
+    return [
+      for (final book in group)
+        if (safe.containsKey(book.id))
+          _reuseCachedSearchSupplement(book.copyWith(
+            coverUrl: '', coverSource: '', coverAttributionUrl: '',
+            adultContentFlag: safe[book.id]!.adultContentFlag,
+            ageRatingSource: safe[book.id]!.ageRatingSource,
+          )),
+    ];
+  }
+
+  Book _reuseCachedSearchSupplement(Book book) {
+    // Test/alternate transports retain their own lookup behavior.
+    if (_repository.searchCoverFetcher != null) return book;
+    final cached = RakutenApi.cachedSearchCoverByIsbn(book.isbn);
+    if (cached == null ||
+        (!_repository.allowAdultContent && ContentSafetyService.isAdultBook(cached))) {
+      return book;
     }
-    return isbn.isEmpty ? book.id : isbn;
+    return RakutenApi.attachSearchSupplement(book, cached) ?? book;
   }
 
-  List<Book> _rankSelectedField(Iterable<Book> books) {
-    final field = target.field;
-    if (field == null) return books.toList(growable: false);
-    final normalized = BookRepository._normalizeForSearch(query);
-    final tokens = query.split(RegExp(r'[\s\u3000・･]+'))
-        .map(BookRepository._normalizeForSearch)
-        .where((token) => token.isNotEmpty).toList();
-    final indexed = books.toList(growable: false).asMap().entries.toList();
-    int quality(Book book) => BookRepository._matchQuality(
-        BookRepository._normalizeForSearch(
-            BookRepository._fieldValue(book, field)), normalized, tokens);
-    indexed.sort((a, b) {
-      final byQuality = quality(b.value).compareTo(quality(a.value));
-      return byQuality != 0 ? byQuality : a.key.compareTo(b.key);
-    });
-    return indexed.map((entry) => entry.value).toList(growable: false);
+  Future<void> _drainCovers() async {
+    if (_coverLoading) return;
+    _coverLoading = true;
+    try {
+      while (_covers.isNotEmpty) {
+        final job = _covers.removeFirst();
+        if (job.cancelled()) continue;
+        final isbn = RakutenApi.searchCoverIsbn(job.book.isbn);
+        if (isbn == null) continue;
+        try {
+          final cover = await (_repository.searchCoverFetcher ??
+              RakutenApi.fetchSearchCoverByIsbn)(isbn);
+          if (job.cancelled() || cover == null) continue;
+          if (!_repository.allowAdultContent &&
+              ContentSafetyService.isAdultBook(cover)) continue;
+          final updated = RakutenApi.attachSearchSupplement(job.book, cover);
+          if (updated != null) job.publish(updated);
+        } catch (_) {
+          // Absent or slow supplementary data must never block the catalogue.
+        }
+      }
+    } finally {
+      _coverLoading = false;
+    }
   }
 
-  /// Publish a small, age-filtered group as soon as it is available.
-  /// Continue until the requested display quota is filled or all sources
-  /// are exhausted. A failed provider is skipped for this attempt, not
-  /// permanently consumed; retries resume the unfinished quota.
+  /// Fetch at most 50 NDL candidates at a time, retain unused results, and
+  /// request the next raw window only when the pending queue cannot fill a
+  /// display page. Publish ten books at a time by default and fetch optional
+  /// Rakuten data only after publication.
   Future<BookSearchBatch> loadNext({
     int count = 10,
     required bool Function() isCancelled,
     required void Function(List<Book>) onBooks,
+    void Function(Book)? onCover,
   }) async {
-    if (_loading || isCancelled()) {
+    bool cancelled() => _abort.isCompleted || isCancelled();
+    if (_loading || cancelled()) {
       return BookSearchBatch(books: const [], hasMore: hasMore);
     }
     _loading = true;
     if (_remaining == 0) _remaining = count.clamp(1, 30).toInt();
     final delivered = <Book>[];
-    final failedProviders = <String>{};
+    final failed = <_ProgressiveSource>{};
     try {
-      while (_remaining > 0 && hasMore && !isCancelled()) {
+      while (_remaining > 0 && hasMore && !cancelled()) {
         if (_pending.isNotEmpty) {
           final group = <Book>[];
           while (group.length < _remaining && _pending.isNotEmpty) {
             group.add(_pending.removeFirst());
           }
-          // Retain the existing safety enrichment; do not reveal a book
-          // before its age information has been checked.
-          final safe = _repository._filterForViewer(
-            await _repository._enrichRakutenBooks(group),
-          );
-          if (isCancelled()) break;
+          final safe = await _safeNdlBooks(group);
+          if (cancelled()) break;
           if (safe.isNotEmpty) {
             _remaining -= safe.length;
             delivered.addAll(safe);
             onBooks(safe);
+            if (onCover != null && !cancelled()) {
+              for (final book in safe) {
+                if (book.rakutenSupplementUrl.isNotEmpty) continue;
+                _covers.add((book: book, cancelled: cancelled, publish: onCover));
+              }
+              unawaited(_drainCovers());
+            }
           }
           continue;
         }
-
-        if (_sources.every((source) => failedProviders.contains(source.family))) break;
+        if (_sources.every(failed.contains)) break;
         final source = _sources.removeFirst();
-        if (failedProviders.contains(source.family)) {
+        if (failed.contains(source)) {
           _sources.addLast(source);
           continue;
         }
-        List<Book> books;
         try {
-          if (source.endpoint == 'ndl') {
-            final size = min(100, 501 - source.position);
-            final field = source.field!;
-            final injected = _repository.fieldFetcher;
-            final result = injected != null
-                ? await injected(field, source.term, source.provider!,
-                    source.position, size)
-                : await NdlApi.searchPage(
-                    title: field == BookSearchField.title ? source.term : null,
-                    creator: field == BookSearchField.author ? source.term : null,
-                    publisher: field == BookSearchField.publisher ? source.term : null,
-                    provider: source.provider!,
-                    start: source.position, count: size,
-                  );
-            if (result.temporarilyUnavailable) {
-              throw const _CatalogTemporarilyUnavailable();
-            }
-            books = result.books;
-            source.position += result.rawCount;
-            if (result.hasMore && result.rawCount > 0 && source.position <= 500) {
-              _sources.addLast(source);
-            }
-          } else {
-            final injected = _repository.progressiveRakutenFetcher;
-            final result = injected != null
-                ? await injected(source.endpoint, source.term,
-                    source.field?.apiName, source.position, 30)
-                : await RakutenApi.searchCatalogWindow(
-                    endpoint: source.endpoint, keyword: source.term,
-                    field: source.field?.apiName, page: source.position, count: 30,
-                  );
-            if (result.temporarilyUnavailable) {
-              throw const _CatalogTemporarilyUnavailable();
-            }
-            books = result.books;
-            source.position++;
-            if (result.hasMore && source.position <= 100) {
-              _sources.addLast(source);
-            }
+          final field = source.field;
+          final size = min(_candidateWindow, _maxSourceResults + 1 - source.position);
+          final injected = _repository.fieldFetcher;
+          final result = injected != null
+              ? await injected(field, source.term, source.provider,
+                  source.position, size)
+              : await NdlApi.searchPage(
+                  title: field == BookSearchField.title ? source.term : null,
+                  creator: field == BookSearchField.author ? source.term : null,
+                  publisher: field == BookSearchField.publisher ? source.term : null,
+                  provider: source.provider,
+                  start: source.position, count: size,
+                  abortTrigger: _abort.future,
+                );
+          if (cancelled()) break;
+          if (result.temporarilyUnavailable) {
+            throw const _CatalogTemporarilyUnavailable();
           }
+          source.position += result.rawCount;
+          if (result.hasMore && result.rawCount > 0 &&
+              source.position <= _maxSourceResults) {
+            _sources.addLast(source);
+          }
+          // NDL is responsible for matching the requested field and ordering
+          // its results. In particular, a spelling/shortened-term fallback
+          // may find a valid book whose metadata differs from the original
+          // query. Only remove duplicates here; safety is checked before display.
+          final matches = result.books.where((book) => _seen.add(_key(book)));
+          _pending.addAll(matches);
         } catch (_) {
-          failedProviders.add(source.family);
+          if (cancelled()) break;
+          failed.add(source);
           _sources.addLast(source);
-          continue;
         }
-        if (isCancelled()) break;
-        // Rank matches only within the selected field. An exact title such
-        // as 羅生門 should not be buried behind ten loosely matching editions.
-        final matches = _rankSelectedField(books.where((book) =>
-            BookRepository.matchesSearchQuery(book, query, target: target) &&
-            _seen.add(_key(book))));
-        _pending.addAll(matches);
       }
-      final unavailable = _remaining > 0 && _sources.isNotEmpty &&
-          _pending.isEmpty && failedProviders.isNotEmpty;
+      final unavailable = !cancelled() && _remaining > 0 && _sources.isNotEmpty &&
+          _pending.isEmpty && failed.isNotEmpty;
       if (!hasMore) _remaining = 0;
       return BookSearchBatch(
         books: delivered, hasMore: hasMore,
@@ -1181,13 +1171,11 @@ class BookSearchSession {
 }
 
 class _ProgressiveSource {
-  _ProgressiveSource(this.endpoint, this.term, {this.field, this.provider});
-  final String endpoint;
+  _ProgressiveSource(this.field, this.term, this.provider);
+  final BookSearchField field;
   final String term;
-  final BookSearchField? field;
-  final String? provider;
+  final String provider;
   int position = 1;
-  String get family => endpoint == 'ndl' ? 'ndl' : 'rakuten';
 }
 
 class _RankedBook {

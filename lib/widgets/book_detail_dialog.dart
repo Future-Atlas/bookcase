@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../config/feature_flags.dart';
 import '../models/book.dart';
+import '../api/rakuten_api.dart';
+import '../services/content_safety_service.dart';
 import '../models/post.dart';
 import '../models/post_reply.dart';
 import '../models/social_models.dart';
@@ -15,6 +19,7 @@ import 'favorite_replacement_dialog.dart';
 import 'post_card.dart';
 import 'post_reply_dialog.dart';
 import 'rakuten_book_link.dart';
+import 'rakuten_supplement_credit.dart';
 
 typedef BookPostReactionCallback =
     Future<void> Function(Post post, PostReactionType reaction);
@@ -57,11 +62,36 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
   late Future<bool> _isReadFuture;
   Future<bool>? _isFavoriteFuture;
   late Future<bool> _isWantedFuture;
+  late Book _displayBook;
 
   @override
   void initState() {
     super.initState();
+    _displayBook = widget.book;
     _refreshBookState();
+    if (_displayBook.catalogSource == 'ndl' &&
+        _displayBook.rakutenSupplementUrl.isEmpty) {
+      unawaited(_loadRakutenSupplement());
+    }
+  }
+
+  Future<void> _loadRakutenSupplement() async {
+    final original = _displayBook;
+    final service = Provider.of<SupabaseService>(context, listen: false);
+    final viewer = service.activeProfileId;
+    try {
+      // Join an in-flight search lookup, or read the same five-minute cache.
+      // A user opening details early must not be stuck with empty metadata.
+      final supplement = await RakutenApi.fetchSearchCoverByIsbn(original.isbn);
+      if (!mounted || viewer != service.activeProfileId || supplement == null) return;
+      if (ContentSafetyService.isAdultBook(supplement) &&
+          !await service.canViewAdultContent()) return;
+      if (!mounted || viewer != service.activeProfileId) return;
+      final updated = RakutenApi.attachSearchSupplement(original, supplement);
+      if (updated != null) setState(() => _displayBook = updated);
+    } catch (_) {
+      // The NDL book remains available even without Rakuten data.
+    }
   }
 
   void _refreshBookState() {
@@ -139,7 +169,7 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final book = widget.book;
+    final book = _displayBook;
     return BookDetailDialogFrame(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -292,21 +322,22 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
                             );
                           },
                         ),
-                      Row(
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           ...List.generate(
                             5,
                             (index) => Icon(
-                              index < book.ratingAvg.floor()
+                              book.hasReviewRating && index < book.ratingAvg.floor()
                                   ? Icons.star
                                   : Icons.star_border,
                               color: const Color(0xFFE0B400),
-                              size: isNarrow ? 30 : 42,
+                              size: isNarrow ? 24 : 42,
                             ),
                           ),
                           SizedBox(width: isNarrow ? 8 : 12),
                           Text(
-                            book.ratingAvg.toStringAsFixed(1),
+                            book.hasReviewRating ? book.ratingAvg.toStringAsFixed(1) : '評価なし',
                             style: TextStyle(
                               color: const Color(0xFFE0B400),
                               fontSize: isNarrow ? 20 : 26,
@@ -315,6 +346,13 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
                           ),
                         ],
                       ),
+                      if (book.hasReviewRating)
+                        Text(
+                          (book.catalogSource == 'rakuten' || book.rakutenSupplementUrl.isNotEmpty
+                              ? '楽天ブックスの評価・'
+                              : '') + book.reviewCount.toString() + '件',
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       const SizedBox(height: 16),
                       Text(
                         book.title.trim().isEmpty ? 'タイトル不明' : book.title,
@@ -337,6 +375,12 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
                         style: TextStyle(color: Colors.grey[700], fontSize: 13),
                       ),
                       const SizedBox(height: 12),
+                      Text(
+                        book.descriptionFromRakuten || book.catalogSource == 'rakuten'
+                            ? '内容紹介（楽天ブックス）'
+                            : '内容紹介',
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(12),
@@ -382,6 +426,8 @@ class _BookDetailDialogState extends State<BookDetailDialog> {
                                 Expanded(child: detailBlock),
                               ],
                             ),
+                      if (book.rakutenSupplementUrl.isNotEmpty)
+                        RakutenSupplementCredit(book: book, label: '情報提供：楽天ブックス ↗'),
                       RakutenBookLink(book: book),
                       const SizedBox(height: 20),
                       BookPostsPanel(

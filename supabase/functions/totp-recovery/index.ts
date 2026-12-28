@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { authorizeGuardedOperation } from '../_shared/session-operation-guard.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -37,11 +38,14 @@ Deno.serve(async (request) => {
   })
   const userClient = createClient(supabaseUrl, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
+    global: { headers: { Authorization: `Bearer ${token}`,
+      'x-sharemarium-operation-grant': request.headers.get('x-sharemarium-operation-grant') ?? '' } },
   })
   const { data: userData, error: userError } = await admin.auth.getUser(token)
   const caller = userData.user
   if (userError || !caller) return json({ error: 'Unauthorized' }, 401)
+  const guardStatus = await authorizeGuardedOperation(admin, token, caller.id, request, 'totp-recovery')
+  if (guardStatus !== null) return json({ error: 'session_verification_required' }, guardStatus)
 
   const body = await request.json().catch(() => null) as JsonRecord | null
   const mode = cleanText(body?.mode, 40)

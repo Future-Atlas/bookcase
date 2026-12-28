@@ -198,6 +198,8 @@ test("SEO handler renders the public home page", async () => {
   await seo({ query: {} }, res);
   assert.equal(res.statusCode, 200);
   assert.match(res.body, /Sharemarium/);
+  assert.match(res.body, /公開レビュー一覧を見る/);
+  assert.doesNotMatch(res.body, /Sharemariumで公開された最新レビュー/);
   assert.match(res.headers["Content-Type"], /text\/html/);
 });
 

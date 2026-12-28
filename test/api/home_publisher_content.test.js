@@ -28,7 +28,7 @@ test("home screen explains Sharemarium's original value to human users", () => {
 
 test("home service introduction links to public posts and operator information", () => {
   assert.match(source, /PublicPostsLink\(\s*foregroundColor:/);
-  assert.match(link, /pushNamed\('\/posts'\)/);
+  assert.match(link, /pushNamed\('\/posts', arguments: 'from-home'\)/);
   assert.match(link, /タイムラインを見る/);
   assert.match(source, /pushNamed\('\/about'\)/);
   assert.match(source, /他の読者のレビューやリアクションを通じて/);

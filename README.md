@@ -5,6 +5,16 @@ It uses Supabase for auth, database, storage, and Edge Functions. Cloudflare Wor
 is the primary hosting target for production and staging Flutter Web and SEO/API.
 Vercel remains available only through manual fallback deployment workflows.
 
+## Mandatory development workflow: test first
+
+All contributors, including AI agents, must follow the test-first policy in
+[AGENTS.md](AGENTS.md) before changing implementation. Inspect affected existing
+tests and add/update regression tests first, verify RED where applicable, then
+implement (GREEN), refactor, and run the relevant full suites and CI. Record
+actual test results and any missing verification in the pull request. Never
+bypass required checks. Pure documentation changes do not require runtime tests
+when behavior is unchanged.
+
 ## Current Scope
 
 - Production target: Web
@@ -132,7 +142,7 @@ Web deployment workflows:
 - `.github/workflows/deploy.yaml`: **manual Vercel production rollback only**, requires `ROLLBACK` on `main`, never triggers on pushes
 - `.github/workflows/deploy-staging.yaml`: **manual Vercel staging fallback only**, requires `ROLLBACK` on `develop`, never triggers on pushes
 
-Vercel's built-in `Preview` environment is now a fallback path rather than the default GitHub Actions staging target. However, Vercel's native Git integration can still create Preview deployments or project checks independently; disable or scope that integration in the Vercel dashboard only after confirming it is no longer needed. The `Supabase Preview` GitHub check is a separate external integration. Removing workflow files does not delete Vercel Preview, GitHub Deployment Environments, or third-party checks. Keep GitHub Environments `production` and `staging` for credentials and approvals. The canonical domains remain on their existing hosting targets until DNS/custom-domain cutovers are performed separately.
+Vercel's built-in `Preview` environment is a manually dispatched emergency fallback, not the normal staging target. The version-controlled `vercel.json` sets `git.deploymentEnabled: false` to disable Git-triggered Vercel deployments on every branch, including main. Manual CLI deployments remain available. For normal operation, run Vercel-specific build and smoke checks only in the manually dispatched production fallback; shared API tests continue in ordinary CI and before that fallback. An older branch or separate Vercel project without this setting can still trigger Git deployments; disconnect the project's Git repository in Vercel Settings > Git if the integration must stop reporting checks altogether. The `Supabase Preview` GitHub check is a separate external integration. Removing workflow files does not delete Vercel Preview, GitHub Deployment Environments, or third-party checks. Keep GitHub Environments `production` and `staging` for credentials and approvals. The canonical domains remain on their existing hosting targets until DNS/custom-domain cutovers are performed separately.
 
 See [Cloudflare Workers migration and Preview cleanup](docs/cloudflare-workers-migration.md).
 

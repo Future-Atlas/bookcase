@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../models/book.dart';
@@ -157,13 +158,39 @@ class _PostComposerPageState extends State<_PostComposerPage> {
             fontWeight: FontWeight.w600,
           ),
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child:
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF3B30),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            onPressed: isSubmitting ? null : _submit,
+            child: isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Text(isEditing ? '保存する' : '投稿する'),
+          ),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: SingleChildScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
               padding: EdgeInsets.fromLTRB(
                 compact ? 16 : 32, 16, compact ? 16 : 32, 32,
               ),
@@ -174,13 +201,13 @@ class _PostComposerPageState extends State<_PostComposerPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       SizedBox(
-                        width: 88,
+                        width: compact ? 56 : 88,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Container(
-                              width: 88,
-                              height: 126,
+                              width: compact ? 56 : 88,
+                              height: compact ? 80 : 126,
                               color: Colors.grey[350],
                               child: BookCoverImage(book: widget.book),
                             ),
@@ -236,17 +263,23 @@ class _PostComposerPageState extends State<_PostComposerPage> {
                       key: const Key('post-review-text-field'),
                       controller: commentController,
                       maxLength: _postCommentMaxLength,
-                      minLines: 6,
-                      maxLines: 10,
-                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      minLines: 8,
+                      maxLines: null,
+                      // Let the page scroll, not a second nested review viewport.
+                      scrollPadding: const EdgeInsets.all(24),
+                      maxLengthEnforcement: MaxLengthEnforcement.truncateAfterCompositionEnds,
                       keyboardType: TextInputType.multiline,
                       textInputAction: TextInputAction.newline,
-                      style: const TextStyle(color: Colors.black87),
+                      style: const TextStyle(
+                        color: Colors.black87,
+                        fontSize: 16,
+                        height: 1.5,
+                      ),
                       decoration: const InputDecoration(
                         hintText: '例：印象に残った場面、その理由、読後に考えたことなどを自分の言葉で書いてみましょう',
                         hintStyle: TextStyle(color: Colors.black54),
                         border: InputBorder.none,
-                        isCollapsed: true,
+                        contentPadding: EdgeInsets.symmetric(vertical: 8),
                       ),
                     ),
                   ),
@@ -273,26 +306,7 @@ class _PostComposerPageState extends State<_PostComposerPage> {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFFF3B30),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        onPressed: isSubmitting ? null : _submit,
-                        child: isSubmitting
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : Text(isEditing ? '保存する' : '投稿する'),
-                      ),
+
                     ],
                   ),
                 ],

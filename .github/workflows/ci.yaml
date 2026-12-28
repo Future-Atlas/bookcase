@@ -47,7 +47,7 @@ jobs:
       - name: Install API dependencies
         run: npm ci
 
-      - name: Test Vercel APIs
+      - name: Test shared APIs (Cloudflare and Vercel)
         run: npm run test:api
 
       - name: Setup Deno

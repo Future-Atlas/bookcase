@@ -19,7 +19,7 @@ class PublicPostsLink extends StatelessWidget {
   final Color? foregroundColor;
 
   void _openPosts(BuildContext context) {
-    Navigator.of(context).pushNamed('/posts');
+    Navigator.of(context).pushNamed('/posts', arguments: 'from-home');
   }
 
   @override
